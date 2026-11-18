@@ -7,7 +7,10 @@
     "light": "#eec9bc",
     "dark": "#4fa1ab"
   },
-  "favicon": "/favicon.svg",
+  "favicon": {
+    "light": "/favicon.png",
+    "dark": "/favicon.png"
+  },
   "navigation": {
     "tabs": [
       {
@@ -31,8 +34,13 @@
               "guides/webhooks",
               "guides/subscriptions",
               "guides/mcp",
-              "guides/catalog"
+              "guides/catalog",
+              "migrating-to-pay-good"
             ]
+          },
+          {
+            "group": "FAQ",
+            "pages": []
           }
         ]
       },
@@ -42,6 +50,15 @@
           {
             "group": "Endpoints",
             "openapi": "openapi.json"
+          }
+        ]
+      },
+      {
+        "tab": "FAQ",
+        "groups": [
+          {
+            "group": "Dashboard",
+            "pages": []
           }
         ]
       }
