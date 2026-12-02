@@ -4,7 +4,7 @@ sidebarTitle: "Testing"
 description: "Use set test amounts in the PayGood sandbox to simulate declined payments, such as insufficient funds, and confirm your integration handles each failure."
 ---
 
-{/* DRAFT: amounts come from Finix's sandbox testing page. Items marked TBD need confirmation that PayGood passes them through and what declineCode/status PayGood returns. */}
+{/* DRAFT: amounts are Finix's sandbox test amounts, which PayGood passes through unchanged (confirmed). Items marked TBD need the declineCode/status PayGood returns. */}
 
 Use the sandbox to confirm your integration handles failed payments before you go live. You trigger each failure by sending a set payment amount.
 
@@ -14,7 +14,7 @@ Use the sandbox to confirm your integration handles failed payments before you g
 
 ## How simulation works
 
-Create a payment for one of the amounts below. The sandbox returns the matching failure instead of processing the payment. Amounts are in cents, so `193` is \$1.93.
+Create a payment for one of the amounts below. PayGood passes these amounts through to the processor's sandbox, which returns the matching failure instead of processing the payment. Amounts are in cents, so `193` is \$1.93.
 
 ## Failure amounts
 
@@ -41,14 +41,41 @@ When a payment is declined, its `status` is `declined` and the payment includes 
     Register a sandbox payment instrument. See [Payment instruments](/guides/payment-instruments).
   </Step>
   <Step title="Create a payment for 193 cents">
-    Send a request to create a payment with an amount of `193`.
+    Send a `POST /payments` request and set `amount` to `193`.
 
-    {/* TBD: add curl example for creating a payment with the trigger amount */}
+    ```bash
+    curl -X POST https://api-sandbox.paygood.co/payments \
+      -H "Authorization: Bearer $PAYGOOD_SANDBOX_API_KEY" \
+      -H "Content-Type: application/json" \
+      -H "Idempotency-Key: test-insufficient-funds-001" \
+      -d '{
+        "customerId": "cust_01hxy4m2nqk9g3x3y3p0azq1cf",
+        "merchantId": "mer_01hxy8m1nqk9g3x3y3p0azq2bg",
+        "paymentInstrumentId": "pi_01hxy5p3mqk9h4y4z4q1bar2dg",
+        "captureMethod": "automatic",
+        "amount": 193,
+        "currency": "USD"
+      }'
+    ```
+
+    <Tip>
+      You can also create a price with the trigger amount and pass its `priceId`, as in [Make your first payment](/guides/first-payment).
+    </Tip>
   </Step>
   <Step title="Check the result">
-    Fetch the payment. Confirm `status` is `declined` and `declineCode` is `insufficient_funds`.
+    Fetch the payment, or wait for the `payments.PaymentDeclined` webhook. Confirm `status` is `declined` and `declineCode` is `insufficient_funds`.
 
-    {/* TBD: add example declined payment response */}
+    ```json
+    {
+      "paymentId": "pay_01hxya8s1tk9k7b7c7t4edr5gj",
+      "amount": 193,
+      "currency": "USD",
+      "status": "declined",
+      "declineCode": "insufficient_funds"
+    }
+    ```
+
+    The response also includes a `declineMessage` and the other payment fields. This example shows only the relevant ones.
   </Step>
 </Steps>
 
