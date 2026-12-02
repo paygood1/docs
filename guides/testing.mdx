@@ -21,7 +21,6 @@ Create a payment for one of the amounts below. PayGood passes these amounts thro
 | Amount (cents) | Scenario | Expected `declineCode` |
 | --- | --- | --- |
 | `102` | Declined | `generic_decline` |
-| `103` | Canceled | TBD |
 | `193` | Insufficient funds | `insufficient_funds` |
 | `194` | Invalid card number | `invalid_card` |
 | `889986` | AVS total failure | `fraud_suspected` |
@@ -32,6 +31,10 @@ Create a payment for one of the amounts below. PayGood passes these amounts thro
 </Info>
 
 When a payment is declined, its `status` is `declined` and the payment includes a `declineCode` and `declineMessage`. PayGood also sends a `payments.PaymentDeclined` event to your [webhook endpoints](/guides/webhooks).
+
+## Simulate a payment that never resolves
+
+The amount `103` (Finix's canceled amount) doesn't decline. The payment stays `pending` and never gets a `declineCode`. You don't receive a `payments.PaymentDeclined` event. Use it to test how your integration handles a payment that doesn't reach an outcome, such as timeouts and polling.
 
 ## Simulate a dispute
 
