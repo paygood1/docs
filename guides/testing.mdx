@@ -1,0 +1,74 @@
+---
+title: "Test Your Integration: Simulate Declines and Failures"
+sidebarTitle: "Testing"
+description: "Use the PayGood sandbox to simulate declined payments, such as insufficient funds, and confirm your integration handles each failure."
+---
+
+{/* DRAFT: every "TBD" below needs a confirmed sandbox trigger value from engineering. Decline codes come from openapi.json (Payment.declineCode). */}
+
+Use the sandbox to confirm your integration handles failed payments before you go live. This guide shows how to trigger each decline scenario and what to expect in the response and webhooks.
+
+<Note>
+  Test values work in the sandbox only. Use your sandbox API key and the sandbox base URL. See [Set Up Your API Keys](/guides/api-keys).
+</Note>
+
+## How simulation works
+
+{/* TBD: confirm the mechanism. Is the failure driven by the payment amount, the test card number, or both? */}
+
+TBD
+
+## Decline scenarios
+
+When a payment is declined, its `status` is `declined` and the payment includes a `declineCode` and `declineMessage`. PayGood also sends a `payments.PaymentDeclined` event to your [webhook endpoints](/guides/webhooks).
+
+| Scenario | `declineCode` | Amount | Test card |
+| --- | --- | --- | --- |
+| Insufficient funds | `insufficient_funds` | TBD | TBD |
+| Expired card | `expired_card` | TBD | TBD |
+| Invalid card number | `invalid_card` | TBD | TBD |
+| Invalid CVV | `invalid_cvv` | TBD | TBD |
+| Suspected fraud | `fraud_suspected` | TBD | TBD |
+| Do not honor | `do_not_honor` | TBD | TBD |
+| Limit exceeded | `limit_exceeded` | TBD | TBD |
+| Card not supported | `card_not_supported` | TBD | TBD |
+| Account closed | `account_closed` | TBD | TBD |
+| Account frozen | `account_frozen` | TBD | TBD |
+| Invalid account | `invalid_account` | TBD | TBD |
+| Duplicate transaction | `duplicate_transaction` | TBD | TBD |
+| Stop payment | `stop_payment` | TBD | TBD |
+| Transaction not permitted | `transaction_not_permitted` | TBD | TBD |
+| Processing error | `processing_error` | TBD | TBD |
+| Generic decline | `generic_decline` | TBD | TBD |
+
+## Simulate a decline
+
+<Steps>
+  <Step title="Register a test payment instrument">
+    Register a payment instrument with the test card for your scenario. See [Payment instruments](/guides/payment-instruments).
+  </Step>
+  <Step title="Create a payment with the trigger amount">
+    Send a `POST` request to create a payment for the amount in the table above.
+
+    {/* TBD: add curl example using a trigger amount */}
+  </Step>
+  <Step title="Check the result">
+    Fetch the payment and confirm `status` is `declined` and `declineCode` matches the scenario.
+
+    {/* TBD: add example declined payment response */}
+  </Step>
+</Steps>
+
+## Test webhooks
+
+Subscribe to `payments.PaymentDeclined` and confirm your handler receives `paymentId`, `declineCode`, and `declineMessage`. See [Webhooks](/guides/webhooks).
+
+## Test subscription retries
+
+{/* TBD: how to simulate a failed subscription charge and an ACH return. See /guides/subscriptions for retry behavior. */}
+
+## Before you go live
+
+- Handle every `declineCode` your product can surface, and show customers a clear message.
+- Confirm your webhook handler is idempotent.
+- Swap your sandbox API key and base URL for production values.
