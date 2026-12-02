@@ -26,13 +26,18 @@ Create a payment for one of the amounts below. PayGood passes these amounts thro
 | `194` | Invalid card number | `invalid_card` |
 | `889986` | AVS total failure | TBD |
 | `889987` | CVC failure | `invalid_cvv` |
-| `888888` | Disputed | TBD |
 
 <Info>
   After a payment instrument fails an AVS or CVC check, it keeps returning that error on later payments.
 </Info>
 
 When a payment is declined, its `status` is `declined` and the payment includes a `declineCode` and `declineMessage`. PayGood also sends a `payments.PaymentDeclined` event to your [webhook endpoints](/guides/webhooks).
+
+## Simulate a dispute
+
+The amount `888888` ($8,888.88) doesn't decline. The payment succeeds with `status: "captured"`. Use it to test your dispute handling.
+
+{/* TBD: confirm how the dispute surfaces (dispute object/webhook event, timing) and link the disputes docs if they exist. */}
 
 ## Simulate insufficient funds
 
