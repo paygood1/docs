@@ -33,6 +33,7 @@
               "guides/invoices",
               "guides/webhooks",
               "guides/subscriptions",
+              "guides/testing",
               "guides/mcp",
               "guides/catalog",
               "guides/migrating-to-pay-good"
