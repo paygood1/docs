@@ -276,14 +276,6 @@
         "operationId": "PaymentsController_create",
         "parameters": [
           {
-            "name": "prefer",
-            "required": true,
-            "in": "header",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
             "name": "Prefer",
             "in": "header",
             "description": "RFC 7240 `wait=<seconds>` preference (max 10). When honored, the response carries `Preference-Applied: wait=<seconds>`.",
