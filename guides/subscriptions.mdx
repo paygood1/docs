@@ -7,10 +7,10 @@ Subscriptions let you charge a customer on a recurring interval — daily, weekl
 The model has two parts:
 
 1. A **subscription offering** — a reusable, customer-agnostic "plan" built from one of your [catalog prices](/guides/catalog). It has its own checkout link.
-2. A **subscription** — one customer's enrollment in an offering, tied to a specific payment instrument.
+2. A **subscription** — one customer's recurring charge, tied to a specific payment instrument. You create it either from an offering or from inline [custom pricing](#creating-a-subscription-with-custom-pricing), where you set the amount, an optional tip, and optional processing fee cover yourself.
 
 <Note>
-  Subscriptions are fixed-amount only. There's no usage-based or metered billing today, and pricing is fully snapshotted from the offering at creation time — changing or archiving the underlying price never affects subscriptions that already exist.
+  Subscriptions charge a fixed amount each period. There's no usage-based or metered billing today. Pricing is snapshotted when the subscription is created, so changing or archiving a catalog price never affects subscriptions that already exist. To change what an existing subscription charges, see [Changing a subscription's amount](#changing-a-subscriptions-amount).
 </Note>
 
 ## Creating an offering
@@ -112,7 +112,12 @@ Send `null` to clear a URL. Omit a field to leave it unchanged. The endpoint ret
 
 ## Creating a subscription directly
 
-If you're collecting payment details yourself (rather than using the hosted checkout link), enroll a customer directly against an existing offering:
+If you're collecting payment details yourself (rather than using the hosted checkout link), create a subscription directly with `POST /subscriptions`. Send exactly one of:
+
+- `offeringId` to enroll the customer in an existing offering, as shown here.
+- `pricing` to set a custom amount with no offering. See [Creating a subscription with custom pricing](#creating-a-subscription-with-custom-pricing).
+
+This example enrolls a customer in an existing offering:
 
 <CodeGroup>
 
@@ -138,8 +143,16 @@ curl -X POST https://api.paygood.com/subscriptions \
 <ParamField body="customerId" type="string" required>
 </ParamField>
 
-<ParamField body="offeringId" type="string" required>
-  The offering to enroll the customer in — not a raw price. Create an offering first (see above).
+<ParamField body="offeringId" type="string">
+  The offering to enroll the customer in — not a raw price. Create an offering first (see above). Send exactly one of `offeringId` or `pricing`.
+</ParamField>
+
+<ParamField body="pricing" type="object">
+  Inline pricing for a subscription with no offering. Send exactly one of `offeringId` or `pricing`. See [Creating a subscription with custom pricing](#creating-a-subscription-with-custom-pricing).
+</ParamField>
+
+<ParamField body="description" type="string">
+  Optional. A label shown on receipts, 1 to 200 characters. Applies only when you send `pricing`; it's ignored with `offeringId`.
 </ParamField>
 
 <ParamField body="paymentInstrumentId" type="string" required>
@@ -147,8 +160,88 @@ curl -X POST https://api.paygood.com/subscriptions \
 </ParamField>
 
 <Warning>
-  There's no way to create a subscription straight from a `priceId` — you always go through an offering first, even for a one-off direct API integration.
+  You can't create a subscription straight from a catalog `priceId`. Use an offering, or send inline `pricing` with your own amount.
 </Warning>
+
+## Creating a subscription with custom pricing
+
+To charge an amount that isn't tied to an offering, send `pricing` instead of `offeringId`. You can add a tip and ask the customer to cover the processing fee.
+
+```bash
+curl -X POST https://api.paygood.com/subscriptions \
+  -H "Authorization: Bearer YOUR_API_KEY" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: a-unique-key-for-this-request" \
+  -d '{
+    "merchantId": "mer_01hxy8m1nqk9g3x3y3p0azq2bg",
+    "customerId": "cust_01hxy8m1nqk9g3x3y3p0azq2zz",
+    "paymentInstrumentId": "pi_01hxy8m1nqk9g3x3y3p0azq2ee",
+    "description": "Monthly donation",
+    "pricing": {
+      "baseAmount": 5000,
+      "currency": "USD",
+      "interval": "month",
+      "tip": { "percent": 10 },
+      "coverProcessingFee": true
+    }
+  }'
+```
+
+<ParamField body="pricing.baseAmount" type="integer" required>
+  The base amount per period, in minor units. For example, `5000` is $50.00.
+</ParamField>
+
+<ParamField body="pricing.currency" type="string" required>
+  A supported currency code: `USD` or `CAD`.
+</ParamField>
+
+<ParamField body="pricing.interval" type="string" required>
+  One of `day`, `week`, `month`, or `year`.
+</ParamField>
+
+<ParamField body="pricing.tip" type="object">
+  Optional. Send either `{ "percent": 10 }` or `{ "amount": 500 }`, not both.
+
+  - `percent` is a percentage of `baseAmount`, with up to two decimal places. It's converted to minor units once at creation and rounded down.
+  - `amount` is a tip in minor units. It can't exceed `baseAmount`.
+</ParamField>
+
+<ParamField body="pricing.coverProcessingFee" type="boolean">
+  Optional. When `true`, the customer also pays the processing fee on the base amount plus the tip, so you net at least that amount. PayGood calculates the fee on the server from the payment method type (card or bank account) of the instrument, and freezes it for the life of the subscription.
+</ParamField>
+
+Each period charges `baseAmount + tipAmount + processingFeeCoveredAmount`. The response returns this breakdown in `pricing`, and `amount` is the total.
+
+```json
+{
+  "subscriptionId": "sub_01hxy8m1nqk9g3x3y3p0azq2ff",
+  "merchantId": "mer_01hxy8m1nqk9g3x3y3p0azq2bg",
+  "customerId": "cust_01hxy8m1nqk9g3x3y3p0azq2zz",
+  "source": "direct",
+  "description": "Monthly donation",
+  "paymentInstrumentId": "pi_01hxy8m1nqk9g3x3y3p0azq2ee",
+  "interval": "month",
+  "amount": 5645,
+  "currency": "USD",
+  "pricing": {
+    "baseAmount": 5000,
+    "tipAmount": 500,
+    "processingFeeCoveredAmount": 145,
+    "total": 5645
+  },
+  "status": "active",
+  "createdAt": "2026-09-27T14:32:10.000Z",
+  "nextDueDate": "2026-09-27T14:32:10.000Z"
+}
+```
+
+<Note>
+  The amounts above are illustrative. The covered fee depends on your processing rates and the payment method type, so read the real value from `pricing.processingFeeCoveredAmount` in the response.
+</Note>
+
+<Note>
+  The first charge for a directly created subscription is collected on the next daily billing run, as described in the note below.
+</Note>
 
 ### Response
 
@@ -158,10 +251,17 @@ curl -X POST https://api.paygood.com/subscriptions \
   "merchantId": "mer_01hxy8m1nqk9g3x3y3p0azq2bg",
   "customerId": "cust_01hxy8m1nqk9g3x3y3p0azq2zz",
   "offeringId": "suboff_01hxy8m1nqk9g3x3y3p0azq2dd",
+  "source": "offering",
   "paymentInstrumentId": "pi_01hxy8m1nqk9g3x3y3p0azq2ee",
   "interval": "month",
   "amount": 2999,
   "currency": "USD",
+  "pricing": {
+    "baseAmount": 2999,
+    "tipAmount": 0,
+    "processingFeeCoveredAmount": 0,
+    "total": 2999
+  },
   "totalPeriods": 12,
   "status": "active",
   "createdAt": "2026-09-27T14:32:10.000Z",
@@ -170,6 +270,26 @@ curl -X POST https://api.paygood.com/subscriptions \
 ```
 
 Optional fields are absent when they have no value. In particular, `canceledAt` appears only after cancellation, and `totalPeriods` only on fixed-duration subscriptions.
+
+<ResponseField name="source" type="string">
+  `offering` when the subscription was created from an offering, or `direct` when it was created from inline `pricing`.
+</ResponseField>
+
+<ResponseField name="offeringId" type="string">
+  The offering the subscription was created from. Absent for `direct` subscriptions.
+</ResponseField>
+
+<ResponseField name="description" type="string">
+  The receipt label you supplied at creation. Present only for `direct` subscriptions.
+</ResponseField>
+
+<ResponseField name="amount" type="integer">
+  The total charged each period, in minor units. It equals `pricing.total`.
+</ResponseField>
+
+<ResponseField name="pricing" type="object">
+  The frozen breakdown of `amount`: `baseAmount`, `tipAmount`, `processingFeeCoveredAmount`, and `total`. For an offering-based subscription, the whole amount is `baseAmount`.
+</ResponseField>
 
 <ResponseField name="nextDueDate" type="string">
   Due date of the next outstanding charge. Absent when nothing is outstanding, such as for canceled or completed subscriptions.
@@ -215,6 +335,39 @@ The list endpoint supports filtering by `status` and `customerId`, plus cursor p
 
 When `hasMore` is `true`, pass `nextCursor` as the `cursor` on your next request. Both endpoints return the fields described in [Response](#response), including `lastAttempt`.
 
+## Changing a subscription's amount
+
+To change what an active subscription charges each period, send the new `pricing` to `PATCH /subscriptions/{subscription_id}`. Only `baseAmount` is required.
+
+```bash
+curl -X PATCH https://api.paygood.com/subscriptions/{subscription_id} \
+  -H "Authorization: Bearer YOUR_API_KEY" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: a-unique-key-for-this-request" \
+  -d '{
+    "merchantId": "mer_01hxy8m1nqk9g3x3y3p0azq2bg",
+    "pricing": {
+      "baseAmount": 7500
+    }
+  }'
+```
+
+`tip` and `coverProcessingFee` are optional. When you omit one, the subscription keeps its current value, so changing only the base amount never silently drops a tip or stops the customer covering the fee.
+
+| Field | If you omit it | To change it |
+| --- | --- | --- |
+| `tip` | Keeps the tip as the amount it already resolved to. A percentage tip isn't recalculated. | Send `{ "amount": 0 }` to remove it, or `{ "percent": 10 }` to set it against the new `baseAmount`. |
+| `coverProcessingFee` | Keeps fee cover as it is now. | Send `false` to stop covering the fee, or `true` to start. The fee is recalculated for the new base plus tip. |
+
+The response is the updated subscription, with the new breakdown in `pricing`.
+
+- The new amount applies from the next charge. A charge already created for the current period keeps its amount, whether it's outstanding or retrying. Past periods are never changed.
+- Increases and decreases behave the same.
+- Currency and interval can't change.
+- Only the merchant can change the amount.
+- The endpoint returns `409` for a canceled, failed, or completed subscription.
+- It requires an `Idempotency-Key` header. Repeating a request with the same key doesn't apply a second change.
+
 ## Canceling a subscription
 
 ```bash
@@ -227,7 +380,7 @@ curl -X PUT https://api.paygood.com/subscriptions/{subscription_id}/cancel \
 Cancellation is immediate and idempotent — calling it again on an already-canceled subscription is a no-op. The response is the updated subscription. Any not-yet-collected charge for the current period is abandoned; there's no partial refund or proration of the current period.
 
 <Warning>
-  There's currently no pause/resume, and no plan-change or upgrade/downgrade endpoint. To move a customer to a different price, cancel their subscription and create a new one against a different offering.
+  There's currently no pause/resume. You can [change a subscription's amount](#changing-a-subscriptions-amount), but not its currency or interval. To move a customer to a different interval or offering, cancel their subscription and create a new one.
 </Warning>
 
 ## Status lifecycle
@@ -274,4 +427,4 @@ See [Webhooks](/guides/webhooks#event-types) for payload fields.
 
 ## Authentication and idempotency
 
-Subscription endpoints use the same `Authorization: Bearer` API key as the rest of the Merchant API. `POST /subscriptions` and `POST /subscriptions/offerings` both require an `Idempotency-Key` header — a retried request with the same key returns the original record rather than creating a duplicate. `PUT /subscriptions/{id}/cancel` doesn't need one, since cancellation is idempotent by nature.
+Subscription endpoints use the same `Authorization: Bearer` API key as the rest of the Merchant API. `POST /subscriptions`, `PATCH /subscriptions/{id}`, and `POST /subscriptions/offerings` all require an `Idempotency-Key` header — a retried request with the same key returns the original record rather than creating a duplicate. `PUT /subscriptions/{id}/cancel` doesn't need one, since cancellation is idempotent by nature.

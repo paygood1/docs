@@ -3458,7 +3458,7 @@
         ]
       },
       "patch": {
-        "description": "Changes what an active subscription charges each period. Send the new `pricing` selection (`baseAmount`, optional `tip`, optional `coverProcessingFee`); the server resolves it into a new frozen breakdown exactly as at creation, recomputing the covered fee for the same payment method type. Currency and interval cannot change. The new amount applies from the next charge: a charge already created for the current period (outstanding or retrying) keeps its amount, and past periods are never rewritten. Increases and decreases behave the same. Only the merchant can change it. Returns 409 for a canceled, failed or completed subscription, and repeating a request with the same `Idempotency-Key` does not apply a second change.",
+        "description": "Changes what an active subscription charges each period. Send the new `baseAmount`. `tip` and `coverProcessingFee` are optional and an omitted one keeps its current value (the tip as the amount it already resolved to, fee cover on or off as it is now), so changing only the base never silently drops a tip or stops the customer covering the fee. Send `tip: { amount: 0 }` or `coverProcessingFee: false` to remove them. The server resolves the result into a new frozen breakdown, recomputing the covered fee for the new base plus tip and the same payment method type. Currency and interval cannot change. The new amount applies from the next charge: a charge already created for the current period (outstanding or retrying) keeps its amount, and past periods are never rewritten. Increases and decreases behave the same. Only the merchant can change it. Returns 409 for a canceled, failed or completed subscription, and repeating a request with the same `Idempotency-Key` does not apply a second change.",
         "operationId": "SubscriptionsController_change",
         "parameters": [
           {
@@ -15887,6 +15887,7 @@
                 "minimum": 0
               },
               "tip": {
+                "description": "Optional. Omit to keep the current tip, carried over as the amount it already resolved to (not re-derived from a percentage). Send `{ amount: 0 }` to remove it, or `{ percent }` to set it against the new `baseAmount`.",
                 "anyOf": [
                   {
                     "type": "object",
@@ -15918,11 +15919,10 @@
                     ],
                     "additionalProperties": false
                   }
-                ],
-                "description": "Optional tip, as `{ percent }` or `{ amount }`."
+                ]
               },
               "coverProcessingFee": {
-                "description": "When true, the customer also pays the merchant's processing fee on `baseAmount` plus the tip, so the merchant nets at least that much. The fee is computed server-side from the payment method and frozen for the life of the subscription.",
+                "description": "Optional. Omit to keep fee cover as it is now. Send `false` to stop covering the fee, or `true` to start. When covering, the fee is recomputed for the new base plus tip.",
                 "type": "boolean"
               }
             },
