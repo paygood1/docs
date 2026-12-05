@@ -6,7 +6,7 @@ Subscriptions let you charge a customer on a recurring interval — daily, weekl
 
 The model has two parts:
 
-1. A **subscription offering** — a reusable, customer-agnostic "plan" built from one of your [catalog prices](/catalog/prices). It has its own checkout link.
+1. A **subscription offering** — a reusable, customer-agnostic "plan" built from one of your [catalog prices](/guides/catalog). It has its own checkout link.
 2. A **subscription** — one customer's enrollment in an offering, tied to a specific payment instrument.
 
 <Note>
@@ -15,7 +15,7 @@ The model has two parts:
 
 ## Creating an offering
 
-An offering wraps a `RECURRING`-type catalog price into something customers can subscribe to.
+An offering wraps a `recurring`-type catalog price into something customers can subscribe to.
 
 <Note>
   Why `priceId` and not `productId` here? A price already points at exactly one product, so the offering endpoint only needs the price — it looks up the product through it rather than asking you to pass both. In other words, `productId` isn't a separate input to this call; it's metadata the price carries along and the offering inherits.
@@ -31,24 +31,84 @@ curl -X POST https://api.paygood.com/subscriptions/offerings \
   -d '{
     "merchantId": "mer_01hxy8m1nqk9g3x3y3p0azq2bg",
     "priceId": "price_01hxy8m1nqk9g3x3y3p0azq2cc",
-    "totalPeriods": 12 // optional, omit for indefinite subscription
+    "totalPeriods": 12,
+    "successUrl": "https://example.com/welcome",
+    "cancelUrl": "https://example.com/pricing"
   }'
 ```
 
 </CodeGroup>
 
 <ParamField body="merchantId" type="string" required>
+  The merchant (`mer_...`) that owns the offering.
 </ParamField>
 
 <ParamField body="priceId" type="string" required>
-  A catalog price with `type: "RECURRING"` and a valid `interval` (`day`, `week`, `month`, or `year`). The offering snapshots the price's amount, currency, interval, and retry policy at creation time.
+  A catalog price with `type: "recurring"` and a valid `interval` (`day`, `week`, `month`, or `year`). The offering snapshots the price's amount, currency, and interval at creation time.
 </ParamField>
 
 <ParamField body="totalPeriods" type="integer">
   Optional. If set, subscriptions created from this offering run for a fixed number of billing periods and then move to `completed` automatically. Omit it for an open-ended subscription that bills until canceled.
 </ParamField>
 
-The response includes a `checkoutUrl` built from the offering's slug — anyone who completes checkout at that URL mints their own subscription against this offering, without you calling `POST /subscriptions` yourself. This is the simplest way to sell a recurring plan without building your own checkout.
+<ParamField body="successUrl" type="string">
+  Optional. An `https` URL the checkout page sends the customer to after a successful payment. Omit it for no redirect.
+</ParamField>
+
+<ParamField body="cancelUrl" type="string">
+  Optional. An `https` URL the checkout page sends the customer to if they abandon checkout. Omit it for no redirect.
+</ParamField>
+
+### Offering response
+
+```json
+{
+  "offeringId": "suboff_01hxy8m1nqk9g3x3y3p0azq2dd",
+  "merchantId": "mer_01hxy8m1nqk9g3x3y3p0azq2bg",
+  "priceId": "price_01hxy8m1nqk9g3x3y3p0azq2cc",
+  "productId": "prod_01hxy8m1nqk9g3x3y3p0azq2aa",
+  "interval": "month",
+  "amount": 2999,
+  "currency": "USD",
+  "totalPeriods": 12,
+  "checkoutUrl": "https://pay.example.com/subscribe/your-offering-slug",
+  "successUrl": "https://example.com/welcome",
+  "cancelUrl": "https://example.com/pricing",
+  "createdAt": "2026-09-27T14:32:10.000Z"
+}
+```
+
+`totalPeriods`, `successUrl`, and `cancelUrl` are absent when you don't set them.
+
+The response includes a `checkoutUrl` built from the offering's slug — anyone who completes checkout at that URL mints their own subscription against this offering, without you calling `POST /subscriptions` yourself. The customer is charged immediately at checkout. This is the simplest way to sell a recurring plan without building your own checkout.
+
+## Listing and updating offerings
+
+List your offerings, newest first, with cursor pagination (`limit`, `cursor`):
+
+```bash
+curl "https://api.paygood.com/subscriptions/offerings?merchantId={merchant_id}" \
+  -H "Authorization: Bearer YOUR_API_KEY"
+```
+
+To change where checkout sends customers, update the offering's redirect URLs:
+
+```bash
+curl -X PATCH https://api.paygood.com/subscriptions/offerings/{offering_id} \
+  -H "Authorization: Bearer YOUR_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "merchantId": "mer_01hxy8m1nqk9g3x3y3p0azq2bg",
+    "successUrl": "https://example.com/thanks",
+    "cancelUrl": null
+  }'
+```
+
+Send `null` to clear a URL. Omit a field to leave it unchanged. The endpoint returns `404` if the offering doesn't belong to the merchant.
+
+<Warning>
+  You can only update `successUrl` and `cancelUrl`. Price, interval, amount, and `totalPeriods` are fixed. To change billing terms, create a new offering. Existing subscriptions aren't affected by an update.
+</Warning>
 
 ## Creating a subscription directly
 
@@ -72,6 +132,7 @@ curl -X POST https://api.paygood.com/subscriptions \
 </CodeGroup>
 
 <ParamField body="merchantId" type="string" required>
+  The merchant (`mer_...`) that owns the offering.
 </ParamField>
 
 <ParamField body="customerId" type="string" required>
@@ -82,7 +143,7 @@ curl -X POST https://api.paygood.com/subscriptions \
 </ParamField>
 
 <ParamField body="paymentInstrumentId" type="string" required>
-  A previously-vaulted payment instrument to charge on each billing cycle.
+  A previously-vaulted payment instrument to charge on each billing cycle. The instrument must already be registered and have charge permission granted. See [Payment instruments](/guides/payment-instruments).
 </ParamField>
 
 <Warning>
@@ -103,10 +164,31 @@ curl -X POST https://api.paygood.com/subscriptions \
   "currency": "USD",
   "totalPeriods": 12,
   "status": "active",
-  "canceledAt": null,
-  "createdAt": "2026-09-27T14:32:10.000Z"
+  "createdAt": "2026-09-27T14:32:10.000Z",
+  "nextDueDate": "2026-09-27T14:32:10.000Z"
 }
 ```
+
+Optional fields are absent when they have no value. In particular, `canceledAt` appears only after cancellation, and `totalPeriods` only on fixed-duration subscriptions.
+
+<ResponseField name="nextDueDate" type="string">
+  Due date of the next outstanding charge. Absent when nothing is outstanding, such as for canceled or completed subscriptions.
+</ResponseField>
+
+<ResponseField name="lastSuccessfulPaymentAt" type="string">
+  When the most recent successful charge resolved. Attempts that were later returned don't count. Absent until a charge succeeds.
+</ResponseField>
+
+<ResponseField name="lastAttempt" type="object">
+  The most recent charge attempt, once one exists.
+
+  - `attemptId` and `attemptNumber` — identify the attempt within the billing period.
+  - `status` — `pending`, `succeeded`, `failed`, or `returned`.
+  - `paymentId` — the payment created for the attempt. Absent if the attempt was rejected before a payment was created.
+  - `periodIndex`, `amount`, `currency`, `dueDate` — the billing period being charged.
+  - `createdAt` and `resolvedAt` — when the attempt started and finished.
+  - `declineReason` — present only on failed attempts with a recorded decline code. One of `insufficient_funds`, `limit_exceeded`, `card_expired`, `card_invalid`, `account_unavailable`, `authorization_revoked`, `duplicate_transaction`, `processing_error`, or `declined`.
+</ResponseField>
 
 <Note>
   The first period is due immediately at creation, but if you created the subscription via the direct API, that first charge is collected on the **next daily billing run** — not synchronously in the create response. If a customer subscribes through the hosted **checkout link** instead, the first charge is collected synchronously as part of checkout, so the page can show a result immediately.
@@ -122,7 +204,16 @@ curl https://api.paygood.com/subscriptions/{subscription_id}?merchantId={merchan
   -H "Authorization: Bearer YOUR_API_KEY"
 ```
 
-Both support filtering by `status` and cursor pagination (`limit`, `cursor`).
+The list endpoint supports filtering by `status` and `customerId`, plus cursor pagination (`limit`, `cursor`). Responses use this shape:
+
+```json
+{
+  "items": [],
+  "page": { "hasMore": true, "nextCursor": "..." }
+}
+```
+
+When `hasMore` is `true`, pass `nextCursor` as the `cursor` on your next request. Both endpoints return the fields described in [Response](#response), including `lastAttempt`.
 
 ## Canceling a subscription
 
@@ -133,7 +224,7 @@ curl -X PUT https://api.paygood.com/subscriptions/{subscription_id}/cancel \
   -d '{"merchantId": "mer_01hxy8m1nqk9g3x3y3p0azq2bg"}'
 ```
 
-Cancellation is immediate and idempotent — calling it again on an already-canceled subscription is a no-op. Any not-yet-collected charge for the current period is abandoned; there's no partial refund or proration of the current period.
+Cancellation is immediate and idempotent — calling it again on an already-canceled subscription is a no-op. The response is the updated subscription. Any not-yet-collected charge for the current period is abandoned; there's no partial refund or proration of the current period.
 
 <Warning>
   There's currently no pause/resume, and no plan-change or upgrade/downgrade endpoint. To move a customer to a different price, cancel their subscription and create a new one against a different offering.
@@ -151,7 +242,7 @@ Cancellation is immediate and idempotent — calling it again on an already-canc
 </ResponseField>
 
 <Note>
-  There's no `trialing`, `past_due`, `paused`, or `incomplete` status. If you're porting logic from another billing platform, map any "grace period" handling to watching for `SubscriptionFailed` instead of a distinct status.
+  There's no `trialing`, `past_due`, `paused`, or `incomplete` status. If you're porting logic from another billing platform, map any "grace period" handling to watching for the `subscriptions.SubscriptionFailed` webhook, or for `lastAttempt.status` of `failed` on a subscription that's still `active`.
 </Note>
 
 ## Billing and retries
@@ -166,18 +257,20 @@ If a charge attempt fails, it's retried according to the offering's retry policy
 
 ## Events
 
-Subscription lifecycle events are published as integration events (via the transactional outbox):
+Subscription lifecycle events are available as [webhooks](/guides/webhooks#event-types):
 
 | Event type | Fired when… |
 | --- | --- |
+| `subscriptions.SubscriptionCreated` | A subscription is created |
 | `subscriptions.SubscriptionCharged` | A billing period is successfully collected |
 | `subscriptions.SubscriptionFailed` | The retry policy is exhausted and the subscription stops billing |
-| `subscriptions.SubscriptionCompleted` | A fixed-duration subscription finishes its last period |
+| `subscriptions.SubscriptionCompleted` | The final charge of a fixed-duration subscription is captured |
 
-<Warning>
-  These events are **not yet available as webhooks** — they aren't in the webhook-eligible event list (see [Webhooks](/webhooks#event-types)). If you need to react to subscription billing outcomes today, you'll need to poll `GET
-  /subscriptions` or `GET /subscriptions/{id}`. Let us know if webhook support for these events would unblock your integration.
-</Warning>
+<Note>
+  For bank payments, `SubscriptionCharged` fires once funds settle, which can be a few business days after the charge.
+</Note>
+
+See [Webhooks](/guides/webhooks#event-types) for payload fields.
 
 ## Authentication and idempotency
 
