@@ -30,6 +30,7 @@
               "guides/first-payment",
               "guides/manage-customers",
               "guides/payment-instruments",
+              "guides/collect-component",
               "guides/invoices",
               "guides/webhooks",
               "guides/subscriptions",

@@ -1,0 +1,285 @@
+---
+title: "Collect payment details on your website"
+sidebarTitle: "Collect payment details"
+description: "Embed the PayGood collect component in your website to securely collect a card or bank account, then register it as a payment instrument."
+---
+
+The PayGood collect component renders secure card or bank account fields inside your own page. Raw card and bank data goes straight to the token vault and never touches your servers, which keeps you out of PCI scope.
+
+Two npm packages are available:
+
+| Package | Use it when |
+| --- | --- |
+| [`@paygood1/collect-react`](https://www.npmjs.com/package/@paygood1/collect-react) | You build your site with React. It provides a drop-in `<PaymentInstrumentCollect />` component. |
+| [`@paygood1/collect-core`](https://www.npmjs.com/package/@paygood1/collect-core) | You use another framework or plain TypeScript. |
+
+## How it works
+
+<Steps>
+  <Step title="Your backend creates a session key">
+    Your server calls `POST /tokenization/intents`, then `POST /tokenization/sessions`, and returns the resulting `sessionKey` to the browser.
+  </Step>
+  <Step title="The browser mounts the component">
+    You pass the `sessionKey` to the component. Your customer enters their details.
+  </Step>
+  <Step title="The component returns a token">
+    On submit, the component tokenizes the details and calls `onTokenized` with a token reference.
+  </Step>
+  <Step title="Your backend registers the instrument">
+    You send the token reference to `POST /payment-instruments`. You can then charge the instrument.
+  </Step>
+</Steps>
+
+## Before you start
+
+- A customer to attach the instrument to. See [manage customers](/guides/manage-customers).
+- A server-side [API key](/guides/api-keys). Never expose it in the browser.
+
+## Step 1: create a session key on your backend
+
+Create a route in your backend that runs the two-step flow and returns only the `sessionKey` to the browser.
+
+<Steps>
+  <Step title="Create a tokenization intent">
+    Call `POST /tokenization/intents` with your API key and the `customerId`. The response includes a short-lived `token` that starts with `tokintent_`.
+  </Step>
+  <Step title="Exchange it for a session key">
+    Call `POST /tokenization/sessions` with the intent `token` as the bearer token. The response includes the `sessionKey`.
+  </Step>
+</Steps>
+
+```ts
+// Server-side only
+const intentResponse = await fetch("https://api-sandbox.paygood.co/tokenization/intents", {
+  method: "POST",
+  headers: {
+    Authorization: `Bearer ${process.env.PAYGOOD_API_KEY}`,
+    "Content-Type": "application/json",
+  },
+  body: JSON.stringify({ customerId: "cust_01hxy4m2nqk9g3x3y3p0azq1cf" }),
+});
+const { token } = await intentResponse.json();
+
+const sessionResponse = await fetch("https://api-sandbox.paygood.co/tokenization/sessions", {
+  method: "POST",
+  headers: {
+    Authorization: `Bearer ${token}`,
+    "Content-Type": "application/json",
+  },
+});
+const { sessionKey } = await sessionResponse.json();
+
+// Return only the sessionKey to the browser
+```
+
+<Warning>
+  Make both requests from your server. If you call them from the browser, you expose your API key.
+</Warning>
+
+## Step 2: render the component
+
+Install the package.
+
+<CodeGroup>
+```bash React
+npm install @paygood1/collect-react @paygood1/collect-core
+```
+
+```bash Core
+npm install @paygood1/collect-core
+```
+</CodeGroup>
+
+Fetch the `sessionKey` from your backend route, then render the component.
+
+<Tabs>
+  <Tab title="React">
+    ```tsx
+    import { useEffect, useState } from "react";
+    import { PaymentInstrumentCollect } from "@paygood1/collect-react";
+
+    export function AddPaymentMethod() {
+      const [sessionKey, setSessionKey] = useState<string | null>(null);
+
+      useEffect(() => {
+        fetch("/api/tokenization/session", { method: "POST" })
+          .then((response) => response.json())
+          .then((body) => setSessionKey(body.sessionKey));
+      }, []);
+
+      if (!sessionKey) return null;
+
+      return (
+        <PaymentInstrumentCollect
+          instrument="card"
+          mode="sandbox"
+          sessionKey={sessionKey}
+          onTokenized={(result, context) => {
+            // Send the result to your backend (see step 3)
+            fetch("/api/payment-instruments", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                result,
+                customerDetails: context?.customerDetails,
+              }),
+            });
+          }}
+          onError={(error) => console.error(error)}
+        />
+      );
+    }
+    ```
+  </Tab>
+  <Tab title="Core (TypeScript)">
+    ```ts
+    import { createCardCollectCore } from "@paygood1/collect-core";
+
+    const { sessionKey } = await fetch("/api/tokenization/session", {
+      method: "POST",
+    }).then((response) => response.json());
+
+    const core = await createCardCollectCore(
+      {
+        mode: "sandbox",
+        instrument: "card",
+        sessionKey,
+      },
+      {
+        onReady: () => console.log("ready"),
+        onTokenized: (result) => {
+          // Send the result to your backend (see step 3)
+        },
+        onError: (error) => console.error(error),
+      },
+    );
+
+    // Mount into an element on your page: <div id="card-element-target"></div>
+    await core.mount({ targetId: "card-element-target" });
+
+    // Call when your customer submits your form
+    const result = await core.tokenize({ saveCard: true });
+    ```
+  </Tab>
+</Tabs>
+
+### Collect a bank account
+
+Set `instrument` to `"bank_account"`. The component supports US ACH and Canadian EFT accounts. It shows a country selector inside the component, so you don't need to build one.
+
+To limit collection to one country, pass `allowedBankCountries`. With a single country, the selector is hidden.
+
+```tsx
+<PaymentInstrumentCollect
+  instrument="bank_account"
+  allowedBankCountries={["US"]}
+  mode="sandbox"
+  sessionKey={sessionKey}
+  onTokenized={handleTokenized}
+/>
+```
+
+Bank account flows don't collect a name or billing address. Collect the account holder name yourself and send it as `instrumentHolderName` when you register the instrument.
+
+## Step 3: register the payment instrument
+
+`onTokenized` receives a result with one of two shapes.
+
+```ts
+type TokenizationResult =
+  | { kind: "token"; tokenId: string; fingerprint: string; type: "card" | "bank_account" }
+  | { kind: "token_intent"; tokenIntentId: string; fingerprint: string; type: "card" | "bank_account" };
+```
+
+| Result `kind` | When you get it | What it's for |
+| --- | --- | --- |
+| `token_intent` | **Save for later** is unchecked (the default) | A one-off payment. The token intent is short-lived. |
+| `token` | **Save for later** is checked, or you set `requireSaveCard` | A payment method you store on the customer, such as for subscriptions. |
+
+Send the result to your backend, then call `POST /payment-instruments`. Use the token ID as `vaultToken.id` and pass the same `kind`.
+
+```bash
+curl -X POST https://api-sandbox.paygood.co/payment-instruments \
+  -H "Authorization: Bearer $PAYGOOD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: pi-create-001" \
+  -d '{
+    "customerId": "cust_01hxy4m2nqk9g3x3y3p0azq1cf",
+    "instrumentHolderName": "Amadou Bamba",
+    "type": "card",
+    "vaultToken": {
+      "id": "tok_01hxy9n3prk9h4y4z4q1bar3ch",
+      "provider": "basistheory",
+      "kind": "token",
+      "fingerprint": "fp_123"
+    },
+    "billingAddress": {
+      "line1": "123 Main St",
+      "city": "Minneapolis",
+      "region": "MN",
+      "postalCode": "55401",
+      "country": "USA"
+    }
+  }'
+```
+
+For `kind: "token_intent"`, set `vaultToken.id` to the `tokenIntentId`. See [payment instruments](/guides/payment-instruments) for the full request, the response, and instrument statuses.
+
+## Save a card for subscriptions
+
+For subscriptions and other flows where you must store the card, set `requireSaveCard`. The component hides the **Save for later** checkbox and always returns a persistent `token`. Use `tokenizeButtonLabel` to change the button text.
+
+```tsx
+<PaymentInstrumentCollect
+  instrument="card"
+  mode="sandbox"
+  sessionKey={sessionKey}
+  requireSaveCard
+  tokenizeButtonLabel="Subscribe"
+  onTokenized={handleTokenized}
+/>
+```
+
+## Customer details and billing address
+
+For cards, the component collects a full name and a collapsible billing address by default. In `onTokenized`, the second argument holds a snapshot of these values in `context.customerDetails`. Use it to fill `instrumentHolderName` and `billingAddress` when you register the instrument.
+
+To collect these fields yourself, pass `collectCustomerDetails={false}`.
+
+## React props
+
+| Prop | Type | Default | Description |
+| --- | --- | --- | --- |
+| `instrument` | `"card"` or `"bank_account"` | `"card"` | What to collect. |
+| `allowedBankCountries` | `("US" \| "CA")[]` | Both | Bank accounts only. Restricts the countries you accept. |
+| `mode` | `"sandbox"` or `"production"` | `"sandbox"` | The PayGood environment. |
+| `sessionKey` | `string` | None | The session key from your backend. |
+| `requireSaveCard` | `boolean` | `false` | Hides the save checkbox and always creates a persistent token. |
+| `saveCardLabel` | `string` | `"Save for later"` | Label for the save checkbox. |
+| `tokenizeButtonLabel` | `string` | `"Confirm"` | Label for the submit button. |
+| `collectCustomerDetails` | `boolean` | `true` | Collects name and billing address on card flows. Ignored for bank accounts. |
+| `defaultBillingAddressExpanded` | `boolean` | `false` | Starts the billing address expanded. |
+| `defaultCustomerDetails` | `Partial<CustomerDetails>` | None | Initial customer details. |
+| `customerDetails` | `CustomerDetails` | None | Controlled customer details. |
+| `onCustomerDetailsChange` | `(details) => void` | None | Runs when customer details change. |
+| `onTokenized` | `(result, context?) => void` | None | Runs after tokenization succeeds. |
+| `onChange` | `(payload) => void` | None | Runs on field changes and bank country changes. |
+| `onReady` | `() => void` | None | Runs when the component is ready. |
+| `onError` | `(error) => void` | None | Runs when an error occurs. |
+
+`collect-core` accepts the same `instrument`, `allowedBankCountries`, `mode`, and `sessionKey` options in `createCardCollectCore`. Its callbacks are `onReady`, `onTokenized`, `onChange`, and `onError`.
+
+## Test in the sandbox
+
+Develop against `mode="sandbox"` and the `https://api-sandbox.paygood.co` base URL. See [testing](/guides/testing) for how to simulate payment outcomes.
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Payment instruments" icon="credit-card" href="/guides/payment-instruments">
+    Register tokens, and understand instrument statuses.
+  </Card>
+  <Card title="Take your first payment" icon="bolt" href="/guides/first-payment">
+    Charge the instrument you just registered.
+  </Card>
+</CardGroup>
