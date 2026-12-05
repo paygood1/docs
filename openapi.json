@@ -3211,7 +3211,7 @@
         ]
       },
       "post": {
-        "description": "Creates a merchant-scoped subscription against a subscription offering, charging an already-registered, charge-granted payment instrument on the offering's interval. Interval, amount, and currency are snapshotted from the offering at creation.",
+        "description": "Creates a merchant-scoped subscription charging an already-registered, charge-granted payment instrument. Send exactly one of `offeringId` or `pricing`. With `offeringId`, interval, amount, and currency are snapshotted from the offering at creation. With `pricing`, no offering is needed: send a base amount, currency, interval, and optionally a tip and `coverProcessingFee`. The server resolves these into a frozen base / tip / covered-fee breakdown (returned as `pricing`), and every period charges its total. Preview the exact total first with `POST /subscription-quotes`. The payment method type (card or bank account) of the instrument fixes the covered fee for the life of the subscription.",
         "operationId": "SubscriptionsController_create",
         "parameters": [
           {
@@ -3453,6 +3453,62 @@
           }
         ],
         "summary": "Get a subscription by id",
+        "tags": [
+          "subscriptions"
+        ]
+      },
+      "patch": {
+        "description": "Changes what an active subscription charges each period. Send the new `pricing` selection (`baseAmount`, optional `tip`, optional `coverProcessingFee`); the server resolves it into a new frozen breakdown exactly as at creation, recomputing the covered fee for the same payment method type. Currency and interval cannot change. The new amount applies from the next charge: a charge already created for the current period (outstanding or retrying) keeps its amount, and past periods are never rewritten. Increases and decreases behave the same. Only the merchant can change it. Returns 409 for a canceled, failed or completed subscription, and repeating a request with the same `Idempotency-Key` does not apply a second change.",
+        "operationId": "SubscriptionsController_change",
+        "parameters": [
+          {
+            "name": "subscriptionId",
+            "required": true,
+            "in": "path",
+            "description": "Subscription TypeID (`sub_...`) to change.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Client-supplied unique key for safe retries of this mutating request. Scoped per merchant or resource as documented on each endpoint.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "example": "idem-01"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeSubscriptionDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionResponseDto"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Change a subscription amount",
         "tags": [
           "subscriptions"
         ]
@@ -4379,13 +4435,407 @@
             "type": "string",
             "pattern": "^\\+[1-9]\\d{1,14}$",
             "nullable": true
+          },
+          "referrerStatus": {
+            "type": "string",
+            "enum": [
+              "exempt",
+              "merchant_application_pending",
+              "none",
+              "pending_review",
+              "approved",
+              "rejected",
+              "suspended"
+            ],
+            "description": "Where the member stands as an individual referrer. `exempt` and `merchant_application_pending` members refer through the merchant dashboard instead."
           }
         },
         "required": [
           "memberId",
           "email",
           "name",
-          "phone"
+          "phone",
+          "referrerStatus"
+        ]
+      },
+      "MemberReferrerApplicationResponseDto": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "exempt",
+              "merchant_application_pending",
+              "none",
+              "pending_review",
+              "approved",
+              "rejected",
+              "suspended"
+            ]
+          },
+          "application": {
+            "type": "object",
+            "properties": {
+              "submittedAt": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "phone": {
+                "type": "string",
+                "pattern": "^\\+[1-9]\\d{1,14}$"
+              },
+              "countryOfResidence": {
+                "type": "string"
+              },
+              "payoutBankCountry": {
+                "type": "string"
+              },
+              "payoutCountrySupported": {
+                "type": "boolean",
+                "description": "False when payouts cannot reach that bank country yet (only US and Canadian bank accounts today)."
+              }
+            },
+            "required": [
+              "submittedAt",
+              "name",
+              "phone",
+              "countryOfResidence",
+              "payoutBankCountry",
+              "payoutCountrySupported"
+            ],
+            "nullable": true
+          }
+        },
+        "required": [
+          "status",
+          "application"
+        ]
+      },
+      "SubmitReferrerApplicationDto": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "phone": {
+            "type": "string",
+            "pattern": "^\\+[1-9]\\d{1,14}$"
+          },
+          "countryOfResidence": {
+            "description": "ISO 3166-1 alpha-3 country the applicant lives in.",
+            "type": "string",
+            "pattern": "^[A-Za-z]{3}$"
+          },
+          "payoutBankCountry": {
+            "description": "ISO 3166-1 alpha-3 country of the bank account they want to be paid into.",
+            "type": "string",
+            "pattern": "^[A-Za-z]{3}$"
+          }
+        },
+        "required": [
+          "name",
+          "phone",
+          "countryOfResidence",
+          "payoutBankCountry"
+        ],
+        "additionalProperties": false
+      },
+      "ListConsoleReferrerApplicationsResponseDto": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "applicationId": {
+                  "type": "string"
+                },
+                "memberId": {
+                  "type": "string"
+                },
+                "email": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "pending_review",
+                    "approved",
+                    "rejected",
+                    "suspended"
+                  ]
+                },
+                "name": {
+                  "type": "string"
+                },
+                "phone": {
+                  "type": "string",
+                  "pattern": "^\\+[1-9]\\d{1,14}$"
+                },
+                "countryOfResidence": {
+                  "type": "string"
+                },
+                "payoutBankCountry": {
+                  "type": "string"
+                },
+                "payoutCountrySupported": {
+                  "type": "boolean"
+                },
+                "phoneSharedWithOtherMember": {
+                  "type": "boolean",
+                  "description": "Another member or application already had this phone."
+                },
+                "submittedAt": {
+                  "type": "string"
+                },
+                "decidedAt": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "decidedByOperatorId": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "decisionNote": {
+                  "type": "string",
+                  "nullable": true
+                }
+              },
+              "required": [
+                "applicationId",
+                "memberId",
+                "email",
+                "status",
+                "name",
+                "phone",
+                "countryOfResidence",
+                "payoutBankCountry",
+                "payoutCountrySupported",
+                "phoneSharedWithOtherMember",
+                "submittedAt",
+                "decidedAt",
+                "decidedByOperatorId",
+                "decisionNote"
+              ]
+            }
+          },
+          "nextCursor": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "required": [
+          "items",
+          "nextCursor"
+        ]
+      },
+      "ConsoleReferrerApplicationDetailDto": {
+        "type": "object",
+        "properties": {
+          "applicationId": {
+            "type": "string"
+          },
+          "memberId": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string",
+            "nullable": true
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending_review",
+              "approved",
+              "rejected",
+              "suspended"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "phone": {
+            "type": "string",
+            "pattern": "^\\+[1-9]\\d{1,14}$"
+          },
+          "countryOfResidence": {
+            "type": "string"
+          },
+          "payoutBankCountry": {
+            "type": "string"
+          },
+          "payoutCountrySupported": {
+            "type": "boolean"
+          },
+          "phoneSharedWithOtherMember": {
+            "type": "boolean",
+            "description": "Another member or application already had this phone."
+          },
+          "submittedAt": {
+            "type": "string"
+          },
+          "decidedAt": {
+            "type": "string",
+            "nullable": true
+          },
+          "decidedByOperatorId": {
+            "type": "string",
+            "nullable": true
+          },
+          "decisionNote": {
+            "type": "string",
+            "nullable": true
+          },
+          "history": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "action": {
+                  "type": "string"
+                },
+                "fromStatus": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "toStatus": {
+                  "type": "string"
+                },
+                "actorOperatorId": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "note": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "createdAt": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "action",
+                "fromStatus",
+                "toStatus",
+                "actorOperatorId",
+                "note",
+                "createdAt"
+              ]
+            }
+          }
+        },
+        "required": [
+          "applicationId",
+          "memberId",
+          "email",
+          "status",
+          "name",
+          "phone",
+          "countryOfResidence",
+          "payoutBankCountry",
+          "payoutCountrySupported",
+          "phoneSharedWithOtherMember",
+          "submittedAt",
+          "decidedAt",
+          "decidedByOperatorId",
+          "decisionNote",
+          "history"
+        ]
+      },
+      "DecideReferrerApplicationDto": {
+        "type": "object",
+        "properties": {
+          "note": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500,
+            "description": "Why, for the audit trail. Not shown to the applicant."
+          }
+        },
+        "required": [
+          "note"
+        ],
+        "additionalProperties": false
+      },
+      "ConsoleReferrerApplicationDto": {
+        "type": "object",
+        "properties": {
+          "applicationId": {
+            "type": "string"
+          },
+          "memberId": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string",
+            "nullable": true
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending_review",
+              "approved",
+              "rejected",
+              "suspended"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "phone": {
+            "type": "string",
+            "pattern": "^\\+[1-9]\\d{1,14}$"
+          },
+          "countryOfResidence": {
+            "type": "string"
+          },
+          "payoutBankCountry": {
+            "type": "string"
+          },
+          "payoutCountrySupported": {
+            "type": "boolean"
+          },
+          "phoneSharedWithOtherMember": {
+            "type": "boolean",
+            "description": "Another member or application already had this phone."
+          },
+          "submittedAt": {
+            "type": "string"
+          },
+          "decidedAt": {
+            "type": "string",
+            "nullable": true
+          },
+          "decidedByOperatorId": {
+            "type": "string",
+            "nullable": true
+          },
+          "decisionNote": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "required": [
+          "applicationId",
+          "memberId",
+          "email",
+          "status",
+          "name",
+          "phone",
+          "countryOfResidence",
+          "payoutBankCountry",
+          "payoutCountrySupported",
+          "phoneSharedWithOtherMember",
+          "submittedAt",
+          "decidedAt",
+          "decidedByOperatorId",
+          "decisionNote"
         ]
       },
       "FeatureListItemResponseDto": {
@@ -14972,7 +15422,86 @@
             "type": "string"
           },
           "offeringId": {
+            "description": "Subscribe against a subscription offering. Exactly one of `offeringId` or `pricing` is required.",
             "type": "string"
+          },
+          "pricing": {
+            "description": "Inline pricing for a subscription with no offering. Exactly one of `offeringId` or `pricing` is required.",
+            "type": "object",
+            "properties": {
+              "baseAmount": {
+                "type": "integer",
+                "exclusiveMinimum": true,
+                "maximum": 9007199254740991,
+                "description": "Base amount per period in minor units.",
+                "minimum": 0
+              },
+              "currency": {
+                "description": "Supported currency code (USD, CAD)",
+                "type": "string",
+                "minLength": 3,
+                "maxLength": 3
+              },
+              "interval": {
+                "type": "string",
+                "enum": [
+                  "day",
+                  "week",
+                  "month",
+                  "year"
+                ]
+              },
+              "tip": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "percent": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 100,
+                        "description": "Tip as a percentage of `baseAmount`, up to two decimal places. Resolved to minor units once, rounded down."
+                      }
+                    },
+                    "required": [
+                      "percent"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "amount": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991,
+                        "description": "Tip in minor units. Cannot exceed `baseAmount` (0% to 100%)."
+                      }
+                    },
+                    "required": [
+                      "amount"
+                    ],
+                    "additionalProperties": false
+                  }
+                ],
+                "description": "Optional tip, as `{ percent }` or `{ amount }`."
+              },
+              "coverProcessingFee": {
+                "description": "When true, the customer also pays the merchant's processing fee on `baseAmount` plus the tip, so the merchant nets at least that much. The fee is computed server-side from the payment method and frozen for the life of the subscription.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "baseAmount",
+              "currency",
+              "interval"
+            ]
+          },
+          "description": {
+            "description": "Label shown on receipts for a subscription created from `pricing`. Ignored with `offeringId`.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
           },
           "paymentInstrumentId": {
             "type": "string"
@@ -14981,7 +15510,6 @@
         "required": [
           "merchantId",
           "customerId",
-          "offeringId",
           "paymentInstrumentId"
         ]
       },
@@ -14998,6 +15526,19 @@
             "type": "string"
           },
           "offeringId": {
+            "description": "Offering this subscription was created from. Absent when created from inline `pricing`.",
+            "type": "string"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "offering",
+              "direct"
+            ],
+            "description": "Whether it was created from an offering or from inline pricing."
+          },
+          "description": {
+            "description": "Receipt label supplied at creation, when there is no offering.",
             "type": "string"
           },
           "paymentInstrumentId": {
@@ -15016,6 +15557,7 @@
             "type": "integer",
             "exclusiveMinimum": true,
             "maximum": 9007199254740991,
+            "description": "Total charged each period (`pricing.total`).",
             "minimum": 0
           },
           "currency": {
@@ -15023,6 +15565,41 @@
             "type": "string",
             "minLength": 3,
             "maxLength": 3
+          },
+          "pricing": {
+            "type": "object",
+            "properties": {
+              "baseAmount": {
+                "type": "integer",
+                "exclusiveMinimum": true,
+                "maximum": 9007199254740991,
+                "minimum": 0
+              },
+              "tipAmount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "processingFeeCoveredAmount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "total": {
+                "type": "integer",
+                "exclusiveMinimum": true,
+                "maximum": 9007199254740991,
+                "description": "What each period charges: `baseAmount + tipAmount + processingFeeCoveredAmount`.",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "baseAmount",
+              "tipAmount",
+              "processingFeeCoveredAmount",
+              "total"
+            ],
+            "description": "Frozen breakdown of `amount`. An offering-based subscription is all `baseAmount`."
           },
           "totalPeriods": {
             "description": "Fixed number of billing periods before this subscription auto-completes. Absent means indefinite.",
@@ -15153,11 +15730,12 @@
           "subscriptionId",
           "merchantId",
           "customerId",
-          "offeringId",
+          "source",
           "paymentInstrumentId",
           "interval",
           "amount",
           "currency",
+          "pricing",
           "status",
           "createdAt"
         ]
@@ -15292,6 +15870,74 @@
         ],
         "additionalProperties": false
       },
+      "ChangeSubscriptionDto": {
+        "type": "object",
+        "properties": {
+          "merchantId": {
+            "type": "string"
+          },
+          "pricing": {
+            "type": "object",
+            "properties": {
+              "baseAmount": {
+                "type": "integer",
+                "exclusiveMinimum": true,
+                "maximum": 9007199254740991,
+                "description": "Base amount per period in minor units.",
+                "minimum": 0
+              },
+              "tip": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "percent": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 100,
+                        "description": "Tip as a percentage of `baseAmount`, up to two decimal places. Resolved to minor units once, rounded down."
+                      }
+                    },
+                    "required": [
+                      "percent"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "amount": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991,
+                        "description": "Tip in minor units. Cannot exceed `baseAmount` (0% to 100%)."
+                      }
+                    },
+                    "required": [
+                      "amount"
+                    ],
+                    "additionalProperties": false
+                  }
+                ],
+                "description": "Optional tip, as `{ percent }` or `{ amount }`."
+              },
+              "coverProcessingFee": {
+                "description": "When true, the customer also pays the merchant's processing fee on `baseAmount` plus the tip, so the merchant nets at least that much. The fee is computed server-side from the payment method and frozen for the life of the subscription.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "baseAmount"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "merchantId",
+          "pricing"
+        ],
+        "additionalProperties": false
+      },
       "ListSubscriptionsResponseDto": {
         "type": "object",
         "properties": {
@@ -15310,6 +15956,19 @@
                   "type": "string"
                 },
                 "offeringId": {
+                  "description": "Offering this subscription was created from. Absent when created from inline `pricing`.",
+                  "type": "string"
+                },
+                "source": {
+                  "type": "string",
+                  "enum": [
+                    "offering",
+                    "direct"
+                  ],
+                  "description": "Whether it was created from an offering or from inline pricing."
+                },
+                "description": {
+                  "description": "Receipt label supplied at creation, when there is no offering.",
                   "type": "string"
                 },
                 "paymentInstrumentId": {
@@ -15328,6 +15987,7 @@
                   "type": "integer",
                   "exclusiveMinimum": true,
                   "maximum": 9007199254740991,
+                  "description": "Total charged each period (`pricing.total`).",
                   "minimum": 0
                 },
                 "currency": {
@@ -15335,6 +15995,41 @@
                   "type": "string",
                   "minLength": 3,
                   "maxLength": 3
+                },
+                "pricing": {
+                  "type": "object",
+                  "properties": {
+                    "baseAmount": {
+                      "type": "integer",
+                      "exclusiveMinimum": true,
+                      "maximum": 9007199254740991,
+                      "minimum": 0
+                    },
+                    "tipAmount": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "processingFeeCoveredAmount": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "total": {
+                      "type": "integer",
+                      "exclusiveMinimum": true,
+                      "maximum": 9007199254740991,
+                      "description": "What each period charges: `baseAmount + tipAmount + processingFeeCoveredAmount`.",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "baseAmount",
+                    "tipAmount",
+                    "processingFeeCoveredAmount",
+                    "total"
+                  ],
+                  "description": "Frozen breakdown of `amount`. An offering-based subscription is all `baseAmount`."
                 },
                 "totalPeriods": {
                   "description": "Fixed number of billing periods before this subscription auto-completes. Absent means indefinite.",
@@ -15465,11 +16160,12 @@
                 "subscriptionId",
                 "merchantId",
                 "customerId",
-                "offeringId",
+                "source",
                 "paymentInstrumentId",
                 "interval",
                 "amount",
                 "currency",
+                "pricing",
                 "status",
                 "createdAt"
               ]
@@ -15610,6 +16306,174 @@
           "merchantId"
         ]
       },
+      "CreateSubscriptionQuoteDto": {
+        "type": "object",
+        "properties": {
+          "merchantId": {
+            "type": "string"
+          },
+          "paymentMethod": {
+            "type": "object",
+            "properties": {
+              "instrumentId": {
+                "description": "A registered payment instrument (`pi_...`). Its type is used for the fee.",
+                "type": "string"
+              },
+              "type": {
+                "description": "Just the method type, for quoting before an instrument exists. Must match the instrument when both are sent.",
+                "type": "string",
+                "enum": [
+                  "card",
+                  "bank_account"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          "pricing": {
+            "type": "object",
+            "properties": {
+              "baseAmount": {
+                "type": "integer",
+                "exclusiveMinimum": true,
+                "maximum": 9007199254740991,
+                "description": "Base amount per period in minor units.",
+                "minimum": 0
+              },
+              "currency": {
+                "description": "Supported currency code (USD, CAD)",
+                "type": "string",
+                "minLength": 3,
+                "maxLength": 3
+              },
+              "interval": {
+                "type": "string",
+                "enum": [
+                  "day",
+                  "week",
+                  "month",
+                  "year"
+                ]
+              },
+              "tip": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "percent": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 100,
+                        "description": "Tip as a percentage of `baseAmount`, up to two decimal places. Resolved to minor units once, rounded down."
+                      }
+                    },
+                    "required": [
+                      "percent"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "amount": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991,
+                        "description": "Tip in minor units. Cannot exceed `baseAmount` (0% to 100%)."
+                      }
+                    },
+                    "required": [
+                      "amount"
+                    ],
+                    "additionalProperties": false
+                  }
+                ],
+                "description": "Optional tip, as `{ percent }` or `{ amount }`."
+              },
+              "coverProcessingFee": {
+                "description": "When true, the customer also pays the merchant's processing fee on `baseAmount` plus the tip, so the merchant nets at least that much. The fee is computed server-side from the payment method and frozen for the life of the subscription.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "baseAmount",
+              "currency",
+              "interval"
+            ]
+          }
+        },
+        "required": [
+          "merchantId",
+          "paymentMethod",
+          "pricing"
+        ]
+      },
+      "SubscriptionQuoteResponseDto": {
+        "type": "object",
+        "properties": {
+          "pricing": {
+            "type": "object",
+            "properties": {
+              "baseAmount": {
+                "type": "integer",
+                "exclusiveMinimum": true,
+                "maximum": 9007199254740991,
+                "minimum": 0
+              },
+              "tipAmount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "processingFeeCoveredAmount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "total": {
+                "type": "integer",
+                "exclusiveMinimum": true,
+                "maximum": 9007199254740991,
+                "description": "What each period charges: `baseAmount + tipAmount + processingFeeCoveredAmount`.",
+                "minimum": 0
+              },
+              "currency": {
+                "description": "Supported currency code (USD, CAD)",
+                "type": "string",
+                "minLength": 3,
+                "maxLength": 3
+              },
+              "interval": {
+                "type": "string",
+                "enum": [
+                  "day",
+                  "week",
+                  "month",
+                  "year"
+                ]
+              }
+            },
+            "required": [
+              "baseAmount",
+              "tipAmount",
+              "processingFeeCoveredAmount",
+              "total",
+              "currency",
+              "interval"
+            ]
+          },
+          "processingFeeQuoted": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "The fee that applies to base plus tip for this payment method, whether or not the customer is covering it. Zero when no fee can be quoted."
+          }
+        },
+        "required": [
+          "pricing",
+          "processingFeeQuoted"
+        ]
+      },
       "ListDashboardSubscriptionsResponseDto": {
         "type": "object",
         "properties": {
@@ -15625,6 +16489,19 @@
                   "type": "string"
                 },
                 "offeringId": {
+                  "description": "Offering this subscription was created from. Absent when created from inline `pricing`.",
+                  "type": "string"
+                },
+                "source": {
+                  "type": "string",
+                  "enum": [
+                    "offering",
+                    "direct"
+                  ],
+                  "description": "Whether it was created from an offering or from inline pricing."
+                },
+                "description": {
+                  "description": "Receipt label supplied at creation, when there is no offering.",
                   "type": "string"
                 },
                 "paymentInstrumentId": {
@@ -15643,6 +16520,7 @@
                   "type": "integer",
                   "exclusiveMinimum": true,
                   "maximum": 9007199254740991,
+                  "description": "Total charged each period (`pricing.total`).",
                   "minimum": 0
                 },
                 "currency": {
@@ -15650,6 +16528,41 @@
                   "type": "string",
                   "minLength": 3,
                   "maxLength": 3
+                },
+                "pricing": {
+                  "type": "object",
+                  "properties": {
+                    "baseAmount": {
+                      "type": "integer",
+                      "exclusiveMinimum": true,
+                      "maximum": 9007199254740991,
+                      "minimum": 0
+                    },
+                    "tipAmount": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "processingFeeCoveredAmount": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "total": {
+                      "type": "integer",
+                      "exclusiveMinimum": true,
+                      "maximum": 9007199254740991,
+                      "description": "What each period charges: `baseAmount + tipAmount + processingFeeCoveredAmount`.",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "baseAmount",
+                    "tipAmount",
+                    "processingFeeCoveredAmount",
+                    "total"
+                  ],
+                  "description": "Frozen breakdown of `amount`. An offering-based subscription is all `baseAmount`."
                 },
                 "totalPeriods": {
                   "description": "Fixed number of billing periods before this subscription auto-completes. Absent means indefinite.",
@@ -15795,11 +16708,12 @@
               "required": [
                 "subscriptionId",
                 "merchantId",
-                "offeringId",
+                "source",
                 "paymentInstrumentId",
                 "interval",
                 "amount",
                 "currency",
+                "pricing",
                 "status",
                 "createdAt",
                 "customer"
@@ -17837,6 +18751,10 @@
               "email",
               "displayName"
             ]
+          },
+          "metadata": {
+            "type": "object",
+            "additionalProperties": {}
           },
           "additionalRecipientEmail": {
             "type": "string",
@@ -23742,6 +24660,32 @@
                   "type": "string",
                   "nullable": true
                 },
+                "paidDestination": {
+                  "type": "object",
+                  "properties": {
+                    "versionId": {
+                      "type": "string"
+                    },
+                    "last4": {
+                      "type": "string"
+                    },
+                    "bankName": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "scheme": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "versionId",
+                    "last4",
+                    "bankName",
+                    "scheme"
+                  ],
+                  "description": "The individual referrer's bank account (display data only) when the statement was marked paid. Null for merchant referrers and for statements paid before this was recorded.",
+                  "nullable": true
+                },
                 "voidedAt": {
                   "type": "string",
                   "nullable": true
@@ -23868,6 +24812,7 @@
                 "calculatedAt",
                 "paidAt",
                 "paymentReference",
+                "paidDestination",
                 "voidedAt",
                 "voidReason"
               ]
@@ -24346,6 +25291,32 @@
                   "type": "string",
                   "nullable": true
                 },
+                "paidDestination": {
+                  "type": "object",
+                  "properties": {
+                    "versionId": {
+                      "type": "string"
+                    },
+                    "last4": {
+                      "type": "string"
+                    },
+                    "bankName": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "scheme": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "versionId",
+                    "last4",
+                    "bankName",
+                    "scheme"
+                  ],
+                  "description": "The individual referrer's bank account (display data only) when the statement was marked paid. Null for merchant referrers and for statements paid before this was recorded.",
+                  "nullable": true
+                },
                 "voidedAt": {
                   "type": "string",
                   "nullable": true
@@ -24472,6 +25443,7 @@
                 "calculatedAt",
                 "paidAt",
                 "paymentReference",
+                "paidDestination",
                 "voidedAt",
                 "voidReason"
               ]
@@ -24688,6 +25660,32 @@
             "type": "string",
             "nullable": true
           },
+          "paidDestination": {
+            "type": "object",
+            "properties": {
+              "versionId": {
+                "type": "string"
+              },
+              "last4": {
+                "type": "string"
+              },
+              "bankName": {
+                "type": "string",
+                "nullable": true
+              },
+              "scheme": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "versionId",
+              "last4",
+              "bankName",
+              "scheme"
+            ],
+            "description": "The individual referrer's bank account (display data only) when the statement was marked paid. Null for merchant referrers and for statements paid before this was recorded.",
+            "nullable": true
+          },
           "voidedAt": {
             "type": "string",
             "nullable": true
@@ -24814,6 +25812,7 @@
           "calculatedAt",
           "paidAt",
           "paymentReference",
+          "paidDestination",
           "voidedAt",
           "voidReason"
         ]
