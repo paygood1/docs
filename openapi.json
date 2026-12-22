@@ -3211,9 +3211,19 @@
         ]
       },
       "post": {
-        "description": "Creates a merchant-scoped subscription charging an already-registered, charge-granted payment instrument. Send exactly one of `offeringId` or `pricing`. With `offeringId`, interval, amount, and currency are snapshotted from the offering at creation. With `pricing`, no offering is needed: send a base amount, currency, interval, and optionally a tip and `coverProcessingFee`. The server resolves these into a frozen base / tip / covered-fee breakdown (returned as `pricing`), and every period charges its total. Preview the exact total first with `POST /subscription-quotes`. The payment method type (card or bank account) of the instrument fixes the covered fee for the life of the subscription.",
+        "description": "Creates a merchant-scoped subscription charging an already-registered, charge-granted payment instrument. Send exactly one of `offeringId` or `pricing`. With `offeringId`, interval, amount, and currency are snapshotted from the offering at creation. With `pricing`, no offering is needed: send a base amount, currency, interval, and optionally a tip and `coverProcessingFee`. The server resolves these into a frozen base / tip / covered-fee breakdown (returned as `pricing`), and every period charges its total. Preview the exact total first with `POST /subscription-quotes`. The payment method type (card or bank account) of the instrument fixes the covered fee for the life of the subscription. By default (`paymentBehavior` omitted or `defer`) the subscription is created `pending` and its first charge happens at the next daily billing run. Send `paymentBehavior: \"charge_immediately\"` to start the first charge during this request; the response then includes `lastAttempt`. Add `Prefer: wait=<seconds>` (RFC 7240, capped at 10) to hold the response until the first card charge is captured or declined: `201` with `status` `active` or `failed` if that arrives in time, otherwise `202` with the subscription still `pending`. Bank-account payments settle over days, so they return `202` immediately without waiting. Without `Prefer: wait` the response is `201` straight away and the final result arrives asynchronously, through webhooks or `GET /subscriptions/{subscriptionId}`. The `Prefer` header is ignored unless `paymentBehavior` is `charge_immediately`.",
         "operationId": "SubscriptionsController_create",
         "parameters": [
+          {
+            "name": "Prefer",
+            "in": "header",
+            "description": "RFC 7240 `wait=<seconds>` preference (max 10), used only with `paymentBehavior: \"charge_immediately\"`. Holds the response until the first card charge is captured or declined. When honored, the response carries `Preference-Applied: wait=<seconds>`. Ignored for bank-account payments and for any other `paymentBehavior`.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "example": "wait=5"
+            }
+          },
           {
             "name": "Idempotency-Key",
             "in": "header",
@@ -3227,7 +3237,7 @@
         ],
         "requestBody": {
           "required": true,
-          "description": "Create payload. Supply idempotency via the Idempotency-Key header.",
+          "description": "Create payload. Supply idempotency via the Idempotency-Key header. Retrying with the same key returns the same subscription and never starts a second charge, with or without `paymentBehavior`.",
           "content": {
             "application/json": {
               "schema": {
@@ -3238,7 +3248,35 @@
         },
         "responses": {
           "201": {
-            "description": "",
+            "headers": {
+              "Preference-Applied": {
+                "description": "Present only when `Prefer: wait=<seconds>` was honored (the value is the applied, capped number of seconds).",
+                "schema": {
+                  "type": "string",
+                  "example": "wait=5"
+                }
+              }
+            },
+            "description": "Subscription created, or the existing one when the Idempotency-Key was already used. With `paymentBehavior: \"charge_immediately\"`, `lastAttempt` is set once the first charge has started. With `Prefer: wait`, `status` is the final first-charge outcome (`active` or `failed`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionResponseDto"
+                }
+              }
+            }
+          },
+          "202": {
+            "headers": {
+              "Preference-Applied": {
+                "description": "Present when the wait was honored and elapsed without an outcome. Absent for a bank-account payment, which is never waited on.",
+                "schema": {
+                  "type": "string",
+                  "example": "wait=5"
+                }
+              }
+            },
+            "description": "Returned only with `paymentBehavior: \"charge_immediately\"` and `Prefer: wait`: the first charge has no outcome yet, either because it was not confirmed before the wait elapsed or because it is a bank-account payment, which is never waited on. The subscription is still `pending`; follow it with webhooks or `GET /subscriptions/{subscriptionId}`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4458,6 +4496,33 @@
           "referrerStatus"
         ]
       },
+      "MobileMemberSessionResponseDto": {
+        "type": "object",
+        "properties": {
+          "sessionToken": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Opaque bearer token. Store it in the device keychain and send it as `Authorization: Bearer <sessionToken>` on member routes. Never log it."
+          },
+          "tokenType": {
+            "type": "string",
+            "enum": [
+              "Bearer"
+            ]
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$",
+            "description": "When the session expires (60 days after sign-in). After that the member signs in again with a new OTP."
+          }
+        },
+        "required": [
+          "sessionToken",
+          "tokenType",
+          "expiresAt"
+        ]
+      },
       "MemberReferrerApplicationResponseDto": {
         "type": "object",
         "properties": {
@@ -4836,6 +4901,48 @@
           "decidedAt",
           "decidedByOperatorId",
           "decisionNote"
+        ]
+      },
+      "AttestationChallengeResponseDto": {
+        "type": "object",
+        "properties": {
+          "challengeId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "nonce": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Random value, base64url. For enrollment, pass SHA-256 of its UTF-8 bytes as `clientDataHash` to `attestKey`. For a request assertion, see `X-App-Attestation` on `POST /member-auth/otp/request`."
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$",
+            "description": "The challenge can be used once, until this time (2 minutes)."
+          }
+        },
+        "required": [
+          "challengeId",
+          "nonce",
+          "expiresAt"
+        ]
+      },
+      "EnrollIosDeviceResponseDto": {
+        "type": "object",
+        "properties": {
+          "deviceId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "created": {
+            "type": "boolean",
+            "description": "False when this key was already enrolled (safe to repeat)."
+          }
+        },
+        "required": [
+          "deviceId",
+          "created"
         ]
       },
       "FeatureListItemResponseDto": {
@@ -6102,6 +6209,25 @@
                 "date": {
                   "type": "string",
                   "format": "date-time",
+                  "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$",
+                  "description": "Deprecated alias of `createdAt`; kept for existing clients."
+                },
+                "createdAt": {
+                  "type": "string",
+                  "format": "date-time",
+                  "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$",
+                  "description": "When the payment was created (ISO-8601)."
+                },
+                "feeAmount": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991,
+                  "description": "Total of all fees charged to the merchant for the payment, in minor units; 0 when none recorded."
+                },
+                "settledAt": {
+                  "description": "When the payment settled (ISO-8601). Omitted until settlement.",
+                  "type": "string",
+                  "format": "date-time",
                   "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
                 },
                 "status": {
@@ -6114,6 +6240,8 @@
                 "currency",
                 "customer",
                 "date",
+                "createdAt",
+                "feeAmount",
                 "status"
               ]
             }
@@ -13944,13 +14072,18 @@
               "markupBps": {
                 "type": "number",
                 "nullable": true
+              },
+              "internationalBps": {
+                "type": "number",
+                "nullable": true
               }
             },
             "required": [
               "type",
               "fixedCents",
               "variableBps",
-              "markupBps"
+              "markupBps",
+              "internationalBps"
             ]
           },
           "bankPricing": {
@@ -14016,6 +14149,18 @@
               "capCents"
             ]
           },
+          "disputePricing": {
+            "type": "object",
+            "properties": {
+              "fixedCents": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "fixedCents"
+            ],
+            "nullable": true
+          },
           "processorReferences": {
             "type": "array",
             "items": {
@@ -14023,6 +14168,13 @@
               "properties": {
                 "processor": {
                   "type": "string"
+                },
+                "application": {
+                  "type": "string",
+                  "enum": [
+                    "legacy",
+                    "v2"
+                  ]
                 },
                 "currency": {
                   "type": "string",
@@ -14037,6 +14189,7 @@
               },
               "required": [
                 "processor",
+                "application",
                 "currency",
                 "externalId"
               ]
@@ -14055,6 +14208,7 @@
           "bankPricing",
           "invoiceCardPricing",
           "invoiceBankPricing",
+          "disputePricing",
           "processorReferences",
           "createdAt"
         ]
@@ -14088,13 +14242,18 @@
               "markupBps": {
                 "type": "number",
                 "nullable": true
+              },
+              "internationalBps": {
+                "type": "number",
+                "nullable": true
               }
             },
             "required": [
               "type",
               "fixedCents",
               "variableBps",
-              "markupBps"
+              "markupBps",
+              "internationalBps"
             ]
           },
           "bankPricing": {
@@ -14160,6 +14319,18 @@
               "capCents"
             ]
           },
+          "disputePricing": {
+            "type": "object",
+            "properties": {
+              "fixedCents": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "fixedCents"
+            ],
+            "nullable": true
+          },
           "processorReferences": {
             "type": "array",
             "items": {
@@ -14167,6 +14338,13 @@
               "properties": {
                 "processor": {
                   "type": "string"
+                },
+                "application": {
+                  "type": "string",
+                  "enum": [
+                    "legacy",
+                    "v2"
+                  ]
                 },
                 "currency": {
                   "type": "string",
@@ -14181,6 +14359,7 @@
               },
               "required": [
                 "processor",
+                "application",
                 "currency",
                 "externalId"
               ]
@@ -14216,6 +14395,7 @@
           "bankPricing",
           "invoiceCardPricing",
           "invoiceBankPricing",
+          "disputePricing",
           "processorReferences",
           "createdAt",
           "assignmentId",
@@ -15505,6 +15685,14 @@
           },
           "paymentInstrumentId": {
             "type": "string"
+          },
+          "paymentBehavior": {
+            "description": "Controls the first payment. `defer` (the default when omitted) creates the subscription `pending`; its first charge happens at the next daily billing run, up to about a day later. Send `defer` explicitly to state that intent, so your integration keeps this behavior if the default ever changes. `charge_immediately` also starts the first period charge before this request returns. The response then carries `lastAttempt` (with its `paymentId`), but the subscription is usually still `pending`: the processor result arrives afterwards, so listen for the subscription and payment webhooks (or poll `GET /subscriptions/{subscriptionId}`) for the final outcome, or send `Prefer: wait=<seconds>` (max 10) to hold the response until a card charge is captured or declined (`201` with `active` or `failed`, or `202` still `pending` if it takes longer). Bank-account payments settle over days, so they always return `202` immediately. A charge rejected before it reaches the processor returns `status: \"failed\"`. Safe to retry with the same `Idempotency-Key`: a retry never starts a second charge.",
+            "type": "string",
+            "enum": [
+              "charge_immediately",
+              "defer"
+            ]
           }
         },
         "required": [
@@ -15517,10 +15705,12 @@
         "type": "object",
         "properties": {
           "subscriptionId": {
-            "type": "string"
+            "type": "string",
+            "description": "Subscription TypeID (`sub_...`)."
           },
           "merchantId": {
-            "type": "string"
+            "type": "string",
+            "description": "Merchant TypeID (`mer_...`) that owns the subscription."
           },
           "customerId": {
             "type": "string"
@@ -15542,7 +15732,8 @@
             "type": "string"
           },
           "paymentInstrumentId": {
-            "type": "string"
+            "type": "string",
+            "description": "Payment instrument TypeID (`pi_...`) charged each period."
           },
           "interval": {
             "type": "string",
@@ -15551,7 +15742,8 @@
               "week",
               "month",
               "year"
-            ]
+            ],
+            "description": "How often the subscription bills."
           },
           "amount": {
             "type": "integer",
@@ -15573,17 +15765,20 @@
                 "type": "integer",
                 "exclusiveMinimum": true,
                 "maximum": 9007199254740991,
+                "description": "Base amount per period in minor units.",
                 "minimum": 0
               },
               "tipAmount": {
                 "type": "integer",
                 "minimum": 0,
-                "maximum": 9007199254740991
+                "maximum": 9007199254740991,
+                "description": "Tip per period in minor units; `0` when there is none."
               },
               "processingFeeCoveredAmount": {
                 "type": "integer",
                 "minimum": 0,
-                "maximum": 9007199254740991
+                "maximum": 9007199254740991,
+                "description": "What the customer pays per period to cover the processing fee, in minor units; `0` when they do not cover it."
               },
               "total": {
                 "type": "integer",
@@ -15611,13 +15806,16 @@
           "status": {
             "type": "string",
             "enum": [
+              "pending",
               "active",
               "canceled",
               "failed",
               "completed"
-            ]
+            ],
+            "description": "`pending` until the first charge is captured, then `active`. A declined first charge moves it to `failed` (it is not retried). `failed` also follows exhausted renewal retries."
           },
           "canceledAt": {
+            "description": "When it was canceled. Absent unless canceled.",
             "type": "string",
             "format": "date-time",
             "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
@@ -15625,7 +15823,8 @@
           "createdAt": {
             "type": "string",
             "format": "date-time",
-            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$",
+            "description": "When the subscription was created."
           },
           "nextDueDate": {
             "description": "Due date of the next outstanding charge. Absent when nothing is outstanding (for example canceled or completed subscriptions).",
@@ -15644,12 +15843,14 @@
             "type": "object",
             "properties": {
               "attemptId": {
-                "type": "string"
+                "type": "string",
+                "description": "Charge attempt id."
               },
               "attemptNumber": {
                 "type": "integer",
                 "exclusiveMinimum": true,
                 "maximum": 9007199254740991,
+                "description": "Which try this was for the billing period, starting at 1.",
                 "minimum": 0
               },
               "status": {
@@ -15659,7 +15860,8 @@
                   "succeeded",
                   "failed",
                   "returned"
-                ]
+                ],
+                "description": "Outcome of the attempt."
               },
               "paymentId": {
                 "description": "Payment TypeID for this attempt. Absent when the attempt was rejected before a payment was created.",
@@ -15668,12 +15870,14 @@
               "periodIndex": {
                 "type": "integer",
                 "minimum": 0,
-                "maximum": 9007199254740991
+                "maximum": 9007199254740991,
+                "description": "Zero-based billing period the attempt was for."
               },
               "amount": {
                 "type": "integer",
                 "exclusiveMinimum": true,
                 "maximum": 9007199254740991,
+                "description": "Amount attempted, in minor units.",
                 "minimum": 0
               },
               "currency": {
@@ -15691,9 +15895,11 @@
               "createdAt": {
                 "type": "string",
                 "format": "date-time",
-                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$",
+                "description": "When the attempt started."
               },
               "resolvedAt": {
+                "description": "When the attempt reached an outcome. Absent while pending.",
                 "type": "string",
                 "format": "date-time",
                 "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
@@ -15947,10 +16153,12 @@
               "type": "object",
               "properties": {
                 "subscriptionId": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "Subscription TypeID (`sub_...`)."
                 },
                 "merchantId": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "Merchant TypeID (`mer_...`) that owns the subscription."
                 },
                 "customerId": {
                   "type": "string"
@@ -15972,7 +16180,8 @@
                   "type": "string"
                 },
                 "paymentInstrumentId": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "Payment instrument TypeID (`pi_...`) charged each period."
                 },
                 "interval": {
                   "type": "string",
@@ -15981,7 +16190,8 @@
                     "week",
                     "month",
                     "year"
-                  ]
+                  ],
+                  "description": "How often the subscription bills."
                 },
                 "amount": {
                   "type": "integer",
@@ -16003,17 +16213,20 @@
                       "type": "integer",
                       "exclusiveMinimum": true,
                       "maximum": 9007199254740991,
+                      "description": "Base amount per period in minor units.",
                       "minimum": 0
                     },
                     "tipAmount": {
                       "type": "integer",
                       "minimum": 0,
-                      "maximum": 9007199254740991
+                      "maximum": 9007199254740991,
+                      "description": "Tip per period in minor units; `0` when there is none."
                     },
                     "processingFeeCoveredAmount": {
                       "type": "integer",
                       "minimum": 0,
-                      "maximum": 9007199254740991
+                      "maximum": 9007199254740991,
+                      "description": "What the customer pays per period to cover the processing fee, in minor units; `0` when they do not cover it."
                     },
                     "total": {
                       "type": "integer",
@@ -16041,13 +16254,16 @@
                 "status": {
                   "type": "string",
                   "enum": [
+                    "pending",
                     "active",
                     "canceled",
                     "failed",
                     "completed"
-                  ]
+                  ],
+                  "description": "`pending` until the first charge is captured, then `active`. A declined first charge moves it to `failed` (it is not retried). `failed` also follows exhausted renewal retries."
                 },
                 "canceledAt": {
+                  "description": "When it was canceled. Absent unless canceled.",
                   "type": "string",
                   "format": "date-time",
                   "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
@@ -16055,7 +16271,8 @@
                 "createdAt": {
                   "type": "string",
                   "format": "date-time",
-                  "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+                  "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$",
+                  "description": "When the subscription was created."
                 },
                 "nextDueDate": {
                   "description": "Due date of the next outstanding charge. Absent when nothing is outstanding (for example canceled or completed subscriptions).",
@@ -16074,12 +16291,14 @@
                   "type": "object",
                   "properties": {
                     "attemptId": {
-                      "type": "string"
+                      "type": "string",
+                      "description": "Charge attempt id."
                     },
                     "attemptNumber": {
                       "type": "integer",
                       "exclusiveMinimum": true,
                       "maximum": 9007199254740991,
+                      "description": "Which try this was for the billing period, starting at 1.",
                       "minimum": 0
                     },
                     "status": {
@@ -16089,7 +16308,8 @@
                         "succeeded",
                         "failed",
                         "returned"
-                      ]
+                      ],
+                      "description": "Outcome of the attempt."
                     },
                     "paymentId": {
                       "description": "Payment TypeID for this attempt. Absent when the attempt was rejected before a payment was created.",
@@ -16098,12 +16318,14 @@
                     "periodIndex": {
                       "type": "integer",
                       "minimum": 0,
-                      "maximum": 9007199254740991
+                      "maximum": 9007199254740991,
+                      "description": "Zero-based billing period the attempt was for."
                     },
                     "amount": {
                       "type": "integer",
                       "exclusiveMinimum": true,
                       "maximum": 9007199254740991,
+                      "description": "Amount attempted, in minor units.",
                       "minimum": 0
                     },
                     "currency": {
@@ -16121,9 +16343,11 @@
                     "createdAt": {
                       "type": "string",
                       "format": "date-time",
-                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$",
+                      "description": "When the attempt started."
                     },
                     "resolvedAt": {
+                      "description": "When the attempt reached an outcome. Absent while pending.",
                       "type": "string",
                       "format": "date-time",
                       "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
@@ -16418,17 +16642,20 @@
                 "type": "integer",
                 "exclusiveMinimum": true,
                 "maximum": 9007199254740991,
+                "description": "Base amount per period in minor units.",
                 "minimum": 0
               },
               "tipAmount": {
                 "type": "integer",
                 "minimum": 0,
-                "maximum": 9007199254740991
+                "maximum": 9007199254740991,
+                "description": "Tip per period in minor units; `0` when there is none."
               },
               "processingFeeCoveredAmount": {
                 "type": "integer",
                 "minimum": 0,
-                "maximum": 9007199254740991
+                "maximum": 9007199254740991,
+                "description": "What the customer pays per period to cover the processing fee, in minor units; `0` when they do not cover it."
               },
               "total": {
                 "type": "integer",
@@ -16483,10 +16710,12 @@
               "type": "object",
               "properties": {
                 "subscriptionId": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "Subscription TypeID (`sub_...`)."
                 },
                 "merchantId": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "Merchant TypeID (`mer_...`) that owns the subscription."
                 },
                 "offeringId": {
                   "description": "Offering this subscription was created from. Absent when created from inline `pricing`.",
@@ -16505,7 +16734,8 @@
                   "type": "string"
                 },
                 "paymentInstrumentId": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "Payment instrument TypeID (`pi_...`) charged each period."
                 },
                 "interval": {
                   "type": "string",
@@ -16514,7 +16744,8 @@
                     "week",
                     "month",
                     "year"
-                  ]
+                  ],
+                  "description": "How often the subscription bills."
                 },
                 "amount": {
                   "type": "integer",
@@ -16536,17 +16767,20 @@
                       "type": "integer",
                       "exclusiveMinimum": true,
                       "maximum": 9007199254740991,
+                      "description": "Base amount per period in minor units.",
                       "minimum": 0
                     },
                     "tipAmount": {
                       "type": "integer",
                       "minimum": 0,
-                      "maximum": 9007199254740991
+                      "maximum": 9007199254740991,
+                      "description": "Tip per period in minor units; `0` when there is none."
                     },
                     "processingFeeCoveredAmount": {
                       "type": "integer",
                       "minimum": 0,
-                      "maximum": 9007199254740991
+                      "maximum": 9007199254740991,
+                      "description": "What the customer pays per period to cover the processing fee, in minor units; `0` when they do not cover it."
                     },
                     "total": {
                       "type": "integer",
@@ -16574,13 +16808,16 @@
                 "status": {
                   "type": "string",
                   "enum": [
+                    "pending",
                     "active",
                     "canceled",
                     "failed",
                     "completed"
-                  ]
+                  ],
+                  "description": "`pending` until the first charge is captured, then `active`. A declined first charge moves it to `failed` (it is not retried). `failed` also follows exhausted renewal retries."
                 },
                 "canceledAt": {
+                  "description": "When it was canceled. Absent unless canceled.",
                   "type": "string",
                   "format": "date-time",
                   "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
@@ -16588,7 +16825,8 @@
                 "createdAt": {
                   "type": "string",
                   "format": "date-time",
-                  "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+                  "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$",
+                  "description": "When the subscription was created."
                 },
                 "nextDueDate": {
                   "description": "Due date of the next outstanding charge. Absent when nothing is outstanding (for example canceled or completed subscriptions).",
@@ -16607,12 +16845,14 @@
                   "type": "object",
                   "properties": {
                     "attemptId": {
-                      "type": "string"
+                      "type": "string",
+                      "description": "Charge attempt id."
                     },
                     "attemptNumber": {
                       "type": "integer",
                       "exclusiveMinimum": true,
                       "maximum": 9007199254740991,
+                      "description": "Which try this was for the billing period, starting at 1.",
                       "minimum": 0
                     },
                     "status": {
@@ -16622,7 +16862,8 @@
                         "succeeded",
                         "failed",
                         "returned"
-                      ]
+                      ],
+                      "description": "Outcome of the attempt."
                     },
                     "paymentId": {
                       "description": "Payment TypeID for this attempt. Absent when the attempt was rejected before a payment was created.",
@@ -16631,12 +16872,14 @@
                     "periodIndex": {
                       "type": "integer",
                       "minimum": 0,
-                      "maximum": 9007199254740991
+                      "maximum": 9007199254740991,
+                      "description": "Zero-based billing period the attempt was for."
                     },
                     "amount": {
                       "type": "integer",
                       "exclusiveMinimum": true,
                       "maximum": 9007199254740991,
+                      "description": "Amount attempted, in minor units.",
                       "minimum": 0
                     },
                     "currency": {
@@ -16654,9 +16897,11 @@
                     "createdAt": {
                       "type": "string",
                       "format": "date-time",
-                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$",
+                      "description": "When the attempt started."
                     },
                     "resolvedAt": {
+                      "description": "When the attempt reached an outcome. Absent while pending.",
                       "type": "string",
                       "format": "date-time",
                       "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
@@ -16692,7 +16937,8 @@
                   "type": "object",
                   "properties": {
                     "id": {
-                      "type": "string"
+                      "type": "string",
+                      "description": "Customer TypeID (`cust_...`)."
                     },
                     "name": {
                       "type": "string",
@@ -16702,7 +16948,8 @@
                   "required": [
                     "id",
                     "name"
-                  ]
+                  ],
+                  "description": "Customer who pays the subscription."
                 }
               },
               "required": [
@@ -16740,6 +16987,333 @@
         "required": [
           "items",
           "page"
+        ]
+      },
+      "DashboardSubscriptionDetailDto": {
+        "type": "object",
+        "properties": {
+          "subscriptionId": {
+            "type": "string",
+            "description": "Subscription TypeID (`sub_...`)."
+          },
+          "merchantId": {
+            "type": "string",
+            "description": "Merchant TypeID (`mer_...`) that owns the subscription."
+          },
+          "offeringId": {
+            "description": "Offering this subscription was created from. Absent when created from inline `pricing`.",
+            "type": "string"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "offering",
+              "direct"
+            ],
+            "description": "Whether it was created from an offering or from inline pricing."
+          },
+          "description": {
+            "description": "Receipt label supplied at creation, when there is no offering.",
+            "type": "string"
+          },
+          "paymentInstrumentId": {
+            "type": "string",
+            "description": "Payment instrument TypeID (`pi_...`) charged each period."
+          },
+          "interval": {
+            "type": "string",
+            "enum": [
+              "day",
+              "week",
+              "month",
+              "year"
+            ],
+            "description": "How often the subscription bills."
+          },
+          "amount": {
+            "type": "integer",
+            "exclusiveMinimum": true,
+            "maximum": 9007199254740991,
+            "description": "Total charged each period (`pricing.total`).",
+            "minimum": 0
+          },
+          "currency": {
+            "description": "Supported currency code (USD, CAD)",
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 3
+          },
+          "pricing": {
+            "type": "object",
+            "properties": {
+              "baseAmount": {
+                "type": "integer",
+                "exclusiveMinimum": true,
+                "maximum": 9007199254740991,
+                "description": "Base amount per period in minor units.",
+                "minimum": 0
+              },
+              "tipAmount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991,
+                "description": "Tip per period in minor units; `0` when there is none."
+              },
+              "processingFeeCoveredAmount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991,
+                "description": "What the customer pays per period to cover the processing fee, in minor units; `0` when they do not cover it."
+              },
+              "total": {
+                "type": "integer",
+                "exclusiveMinimum": true,
+                "maximum": 9007199254740991,
+                "description": "What each period charges: `baseAmount + tipAmount + processingFeeCoveredAmount`.",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "baseAmount",
+              "tipAmount",
+              "processingFeeCoveredAmount",
+              "total"
+            ],
+            "description": "Frozen breakdown of `amount`. An offering-based subscription is all `baseAmount`."
+          },
+          "totalPeriods": {
+            "description": "Fixed number of billing periods before this subscription auto-completes. Absent means indefinite.",
+            "type": "integer",
+            "exclusiveMinimum": true,
+            "maximum": 9007199254740991,
+            "minimum": 0
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "active",
+              "canceled",
+              "failed",
+              "completed"
+            ],
+            "description": "`pending` until the first charge is captured, then `active`. A declined first charge moves it to `failed` (it is not retried). `failed` also follows exhausted renewal retries."
+          },
+          "canceledAt": {
+            "description": "When it was canceled. Absent unless canceled.",
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$",
+            "description": "When the subscription was created."
+          },
+          "nextDueDate": {
+            "description": "Due date of the next outstanding charge. Absent when nothing is outstanding (for example canceled or completed subscriptions).",
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+          },
+          "lastSuccessfulPaymentAt": {
+            "description": "When the most recent successful charge resolved. Attempts later returned do not count. Absent until a charge has succeeded.",
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+          },
+          "lastAttempt": {
+            "description": "Most recent charge attempt, including failures. Absent when no attempt has been made.",
+            "type": "object",
+            "properties": {
+              "attemptId": {
+                "type": "string",
+                "description": "Charge attempt id."
+              },
+              "attemptNumber": {
+                "type": "integer",
+                "exclusiveMinimum": true,
+                "maximum": 9007199254740991,
+                "description": "Which try this was for the billing period, starting at 1.",
+                "minimum": 0
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "pending",
+                  "succeeded",
+                  "failed",
+                  "returned"
+                ],
+                "description": "Outcome of the attempt."
+              },
+              "paymentId": {
+                "description": "Payment TypeID for this attempt. Absent when the attempt was rejected before a payment was created.",
+                "type": "string"
+              },
+              "periodIndex": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991,
+                "description": "Zero-based billing period the attempt was for."
+              },
+              "amount": {
+                "type": "integer",
+                "exclusiveMinimum": true,
+                "maximum": 9007199254740991,
+                "description": "Amount attempted, in minor units.",
+                "minimum": 0
+              },
+              "currency": {
+                "description": "Supported currency code (USD, CAD)",
+                "type": "string",
+                "minLength": 3,
+                "maxLength": 3
+              },
+              "dueDate": {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$",
+                "description": "Due date of the billing period charged."
+              },
+              "createdAt": {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$",
+                "description": "When the attempt started."
+              },
+              "resolvedAt": {
+                "description": "When the attempt reached an outcome. Absent while pending.",
+                "type": "string",
+                "format": "date-time",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+              },
+              "declineReason": {
+                "description": "Merchant-facing reason the attempt failed. Present only for failed attempts with a recorded decline code.",
+                "type": "string",
+                "enum": [
+                  "insufficient_funds",
+                  "limit_exceeded",
+                  "card_expired",
+                  "card_invalid",
+                  "account_unavailable",
+                  "authorization_revoked",
+                  "duplicate_transaction",
+                  "processing_error",
+                  "declined"
+                ]
+              }
+            },
+            "required": [
+              "attemptId",
+              "attemptNumber",
+              "status",
+              "periodIndex",
+              "amount",
+              "currency",
+              "dueDate",
+              "createdAt"
+            ]
+          },
+          "customer": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "Customer TypeID (`cust_...`)."
+              },
+              "name": {
+                "type": "string",
+                "description": "Customer display name. Falls back to the customer id when no name is on record."
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ],
+            "description": "Customer who pays the subscription."
+          },
+          "charges": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "paymentId": {
+                  "type": "string",
+                  "description": "Payment TypeID (`pmt_...`) of the charge. Fetch `GET /dashboard/payments/{paymentId}` for its detail."
+                },
+                "periodIndex": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991,
+                  "description": "Zero-based billing period this charge paid for."
+                },
+                "dueDate": {
+                  "type": "string",
+                  "format": "date-time",
+                  "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$",
+                  "description": "Due date of the billing period charged."
+                },
+                "paidAt": {
+                  "type": "string",
+                  "format": "date-time",
+                  "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$",
+                  "description": "When the charge succeeded."
+                },
+                "amount": {
+                  "type": "integer",
+                  "exclusiveMinimum": true,
+                  "maximum": 9007199254740991,
+                  "description": "Amount charged for that period, in minor units. Can differ from the current `amount` if the subscription was changed since.",
+                  "minimum": 0
+                },
+                "currency": {
+                  "description": "Currency of `amount`.",
+                  "type": "string",
+                  "minLength": 3,
+                  "maxLength": 3
+                },
+                "processingFeeCoveredByCustomer": {
+                  "description": "Slice of `amount` the customer paid to cover the processing fee. Omitted when none.",
+                  "type": "integer",
+                  "exclusiveMinimum": true,
+                  "maximum": 9007199254740991,
+                  "minimum": 0
+                },
+                "returnedAmount": {
+                  "description": "Amount the bank has returned from this charge. Omitted when none. Fully returned charges are not listed. Merchant refunds are not reflected here; see the payment.",
+                  "type": "integer",
+                  "exclusiveMinimum": true,
+                  "maximum": 9007199254740991,
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "paymentId",
+                "periodIndex",
+                "dueDate",
+                "paidAt",
+                "amount",
+                "currency"
+              ]
+            },
+            "description": "Every successful charge, most recently paid first."
+          }
+        },
+        "required": [
+          "subscriptionId",
+          "merchantId",
+          "source",
+          "paymentInstrumentId",
+          "interval",
+          "amount",
+          "currency",
+          "pricing",
+          "status",
+          "createdAt",
+          "customer",
+          "charges"
         ]
       },
       "CreateDashboardSubscriptionOfferingDto": {
@@ -17249,6 +17823,7 @@
           "status": {
             "type": "string",
             "enum": [
+              "pending",
               "active",
               "canceled",
               "failed",
@@ -20545,6 +21120,20 @@
           "mcc"
         ]
       },
+      "ResubmitToProcessorApplicationDto": {
+        "type": "object",
+        "properties": {
+          "application": {
+            "type": "string",
+            "enum": [
+              "v2"
+            ]
+          }
+        },
+        "required": [
+          "application"
+        ]
+      },
       "SetPricingStructureOverrideDto": {
         "type": "object",
         "properties": {
@@ -21293,6 +21882,22 @@
           "reason"
         ],
         "additionalProperties": false
+      },
+      "MerchantReferralCodeResponseDto": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "shareUrl": {
+            "type": "string",
+            "format": "uri"
+          }
+        },
+        "required": [
+          "code",
+          "shareUrl"
+        ]
       },
       "ProvisionMerchantSupportLinkBodyDto": {
         "type": "object",
@@ -22327,22 +22932,6 @@
         },
         "required": [
           "referralCode"
-        ]
-      },
-      "MerchantReferralCodeResponseDto": {
-        "type": "object",
-        "properties": {
-          "code": {
-            "type": "string"
-          },
-          "shareUrl": {
-            "type": "string",
-            "format": "uri"
-          }
-        },
-        "required": [
-          "code",
-          "shareUrl"
         ]
       },
       "ListMerchantReferralsResponseDto": {
@@ -26573,21 +27162,6 @@
           "disconnected"
         ]
       },
-      "ConnectGhlLocationResponseDto": {
-        "type": "object",
-        "properties": {
-          "integrationId": {
-            "type": "string"
-          },
-          "apiKey": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "integrationId",
-          "apiKey"
-        ]
-      },
       "BootstrapGhlCheckoutSessionResponseDto": {
         "type": "object",
         "properties": {
@@ -26646,6 +27220,124 @@
         "required": [
           "subscriptionId",
           "status"
+        ]
+      },
+      "AccountingStatusResponseDto": {
+        "type": "object",
+        "properties": {
+          "featureEnabled": {
+            "type": "boolean"
+          },
+          "connection": {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string"
+              },
+              "companyId": {
+                "type": "string"
+              },
+              "connectedAt": {
+                "type": "string"
+              },
+              "lastErrorCode": {
+                "type": "string",
+                "nullable": true
+              }
+            },
+            "required": [
+              "provider",
+              "status",
+              "companyId",
+              "connectedAt",
+              "lastErrorCode"
+            ],
+            "nullable": true
+          }
+        },
+        "required": [
+          "featureEnabled",
+          "connection"
+        ]
+      },
+      "StartAccountingConnectResponseDto": {
+        "type": "object",
+        "properties": {
+          "authorizeUrl": {
+            "type": "string",
+            "format": "uri"
+          }
+        },
+        "required": [
+          "authorizeUrl"
+        ]
+      },
+      "InvoiceSyncStatusListResponseDto": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "invoiceId": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "externalDocNumber": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "failureCode": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "failureMessage": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "syncedAt": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "reversalWarnings": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "allocationId": {
+                        "type": "string"
+                      },
+                      "reversedAmount": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "allocationId",
+                      "reversedAmount"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "invoiceId",
+                "status",
+                "externalDocNumber",
+                "failureCode",
+                "failureMessage",
+                "syncedAt",
+                "reversalWarnings"
+              ]
+            }
+          }
+        },
+        "required": [
+          "items"
         ]
       }
     }
