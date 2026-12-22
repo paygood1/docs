@@ -155,6 +155,10 @@ curl -X POST https://api.paygood.com/subscriptions \
   Optional. A label shown on receipts, 1 to 200 characters. Applies only when you send `pricing`; it's ignored with `offeringId`.
 </ParamField>
 
+<ParamField body="paymentBehavior" type="string" default="defer">
+  Optional. `defer` or `charge_immediately`. See [Choosing when the first charge happens](#choosing-when-the-first-charge-happens).
+</ParamField>
+
 <ParamField body="paymentInstrumentId" type="string" required>
   A previously-vaulted payment instrument to charge on each billing cycle. The instrument must already be registered and have charge permission granted. See [Payment instruments](/guides/payment-instruments).
 </ParamField>
@@ -162,6 +166,56 @@ curl -X POST https://api.paygood.com/subscriptions \
 <Warning>
   You can't create a subscription straight from a catalog `priceId`. Use an offering, or send inline `pricing` with your own amount.
 </Warning>
+
+## Choosing when the first charge happens
+
+Set `paymentBehavior` on `POST /subscriptions` to control the first charge. It works with both `offeringId` and `pricing`.
+
+| Value | First charge | Status in the response |
+| --- | --- | --- |
+| `defer` (default) | Collected at the next daily billing run, up to about a day later. | `pending` |
+| `charge_immediately` | Started during the create request. | Usually `pending`. Add [`Prefer: wait`](#waiting-for-the-result) to get the outcome. |
+
+Omitting the field is the same as sending `defer`. Send `defer` explicitly if your integration depends on it, so it keeps this behavior if the default ever changes.
+
+With `charge_immediately`, the response includes `lastAttempt` once the charge starts. The processor result usually arrives after the response. Listen for [webhooks](#events) or fetch the subscription to get the final outcome.
+
+```bash
+curl -X POST https://api.paygood.com/subscriptions \
+  -H "Authorization: Bearer YOUR_API_KEY" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: a-unique-key-for-this-request" \
+  -H "Prefer: wait=5" \
+  -d '{
+    "merchantId": "mer_01hxy8m1nqk9g3x3y3p0azq2bg",
+    "customerId": "cust_01hxy8m1nqk9g3x3y3p0azq2zz",
+    "offeringId": "suboff_01hxy8m1nqk9g3x3y3p0azq2dd",
+    "paymentInstrumentId": "pi_01hxy8m1nqk9g3x3y3p0azq2ee",
+    "paymentBehavior": "charge_immediately"
+  }'
+```
+
+### Waiting for the result
+
+Send `Prefer: wait=<seconds>` to hold the response until a card charge is captured or declined. The maximum wait is 10 seconds. This works like the same header on `POST /payments`.
+
+| HTTP status | Subscription `status` | Meaning |
+| --- | --- | --- |
+| `201` | `active` | The first charge was captured. |
+| `201` | `failed` | The first charge was declined. |
+| `202` | `pending` | There's no outcome yet. Follow up with webhooks or `GET /subscriptions/{subscription_id}`. |
+
+When the API honors the header, the response includes `Preference-Applied: wait=<seconds>`.
+
+- Bank account payments settle over days. They return `202` immediately, without waiting.
+- The header is ignored unless `paymentBehavior` is `charge_immediately`.
+- A charge rejected before it reaches the processor returns a `failed` status.
+
+<Warning>
+  A `201` doesn't mean the charge succeeded. Always check `status`.
+</Warning>
+
+Retrying with the same `Idempotency-Key` returns the same subscription and never starts a second charge.
 
 ## Creating a subscription with custom pricing
 
@@ -229,7 +283,7 @@ Each period charges `baseAmount + tipAmount + processingFeeCoveredAmount`. The r
     "processingFeeCoveredAmount": 145,
     "total": 5645
   },
-  "status": "active",
+  "status": "pending",
   "createdAt": "2026-09-27T14:32:10.000Z",
   "nextDueDate": "2026-09-27T14:32:10.000Z"
 }
@@ -240,7 +294,7 @@ Each period charges `baseAmount + tipAmount + processingFeeCoveredAmount`. The r
 </Note>
 
 <Note>
-  The first charge for a directly created subscription is collected on the next daily billing run, as described in the note below.
+  By default, the first charge is collected on the next daily billing run. To charge right away, see [Choosing when the first charge happens](#choosing-when-the-first-charge-happens).
 </Note>
 
 ### Response
@@ -263,7 +317,7 @@ Each period charges `baseAmount + tipAmount + processingFeeCoveredAmount`. The r
     "total": 2999
   },
   "totalPeriods": 12,
-  "status": "active",
+  "status": "pending",
   "createdAt": "2026-09-27T14:32:10.000Z",
   "nextDueDate": "2026-09-27T14:32:10.000Z"
 }
@@ -311,7 +365,7 @@ Optional fields are absent when they have no value. In particular, `canceledAt` 
 </ResponseField>
 
 <Note>
-  The first period is due immediately at creation, but if you created the subscription via the direct API, that first charge is collected on the **next daily billing run** — not synchronously in the create response. If a customer subscribes through the hosted **checkout link** instead, the first charge is collected synchronously as part of checkout, so the page can show a result immediately.
+  The first period is due immediately at creation. With the direct API, that first charge is collected on the **next daily billing run** unless you send `paymentBehavior: "charge_immediately"`. If a customer subscribes through the hosted **checkout link**, the first charge is collected synchronously as part of checkout, so the page can show a result immediately.
 </Note>
 
 ## Listing and fetching subscriptions
@@ -388,9 +442,10 @@ Cancellation is immediate and idempotent — calling it again on an already-canc
 <ResponseField name="status" type="string">
   One of:
 
+  - `pending` — waiting for the first charge to be captured.
   - `active` — billing normally.
   - `completed` — reached the offering's `totalPeriods` and finished successfully. Only applies to fixed-duration offerings.
-  - `failed` — the retry policy was exhausted after a payment failure. Terminal; there's no reactivation flow.
+  - `failed` — the first charge was declined, or the retry policy was exhausted on a renewal. Terminal; there's no reactivation flow.
   - `canceled` — you (or the customer) canceled it.
 </ResponseField>
 
@@ -402,7 +457,9 @@ Cancellation is immediate and idempotent — calling it again on an already-canc
 
 Charges are collected by a daily billing run, not in real time as periods roll over. Each subscription bills on an anchor schedule derived from its interval — for month/year intervals, a day that doesn't exist in a shorter month clamps down and then reverts in later months (e.g. a Jan 31 anchor bills Feb 28, then Mar 31).
 
-If a charge attempt fails, it's retried according to the offering's retry policy (default: **3 attempts, 1 day apart**). If every attempt fails, the subscription moves to `failed` and a `subscriptions.SubscriptionFailed` event is published — there's no further automatic retry after that.
+A declined first charge moves the subscription from `pending` to `failed` and isn't retried.
+
+If a renewal charge attempt fails, it's retried according to the offering's retry policy (default: **3 attempts, 1 day apart**). If every attempt fails, the subscription moves to `failed` and a `subscriptions.SubscriptionFailed` event is published — there's no further automatic retry after that.
 
 <Note>
   An ACH return on an already-succeeded charge is handled separately from a decline: it reopens that period's billing so a fresh attempt cycle runs (with a full new retry budget), rather than immediately failing the subscription.
