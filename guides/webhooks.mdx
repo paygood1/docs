@@ -108,8 +108,11 @@ Only the event types below can be subscribed to today. Requesting any other even
 | `payments.PaymentReturned` | A payment is returned (e.g. ACH return) | `returnId`, `paymentId`, `merchantId`, `returnedAmount`, `currency`, `processorReferenceId`, `occurredAt` |
 | `payouts.PayoutCreated` | A payout is created | `payoutId`, `merchantId`, `payoutAccountId`, `processor`, `grossAmount`, `feeAmount`, `netAmount`, `currency`, `occurredAt` |
 | `subscriptions.SubscriptionCreated` | A subscription is created | `subscriptionId`, `merchantId`, `customerId`, `paymentInstrumentId`, `occurredAt` |
-| `subscriptions.SubscriptionCharged` | A scheduled subscription charge is successfully captured Note: for bank payments, this webhook will be fired once funds settle to your account a few business days later. | `subscriptionId`, `intentId`, `attemptId`, `paymentId`, `merchantId`, `customerId`, `amount`, `currency`, `occurredAt` |
-| `subscriptions.SubscriptionFailed` | A billing period's charge attempts are exhausted and the subscription is marked failed | `subscriptionId`, `merchantId`, `customerId`, `lastAttemptId`, `occurredAt` |
+| `subscriptions.SubscriptionActivated` | The first charge of a `pending` subscription is captured, so it becomes `active` | `subscriptionId`, `paymentId`, `merchantId`, `customerId`, `occurredAt` |
+| `subscriptions.SubscriptionCharged` | A scheduled subscription charge is successfully captured Note: for bank payments, this webhook will be fired once funds settle to your account a few business days later. | `subscriptionId`, `paymentId`, `merchantId`, `customerId`, `amount`, `currency`, `occurredAt` |
+| `subscriptions.SubscriptionFailed` | A billing period's charge attempts are exhausted and the subscription is marked failed | `subscriptionId`, `merchantId`, `customerId`, `occurredAt` |
+| `subscriptions.SubscriptionPaused` | A subscription is paused | `subscriptionId`, `merchantId`, `customerId`, `reason` (optional), `occurredAt` |
+| `subscriptions.SubscriptionResumed` | A paused subscription is unpaused | `subscriptionId`, `merchantId`, `customerId`, `pausedAt` (optional), `occurredAt` |
 | `subscriptions.SubscriptionCompleted` | The final charge of a fixed-length subscription is captured, so all billing periods are done | `subscriptionId`, `merchantId`, `customerId`, `totalPeriods`, `occurredAt` |
 | `invoices.InvoiceSent` | An invoice is sent (or resent) | `invoiceId`, `merchantId`, `customerId`, `invoiceNumber`,`resend`, `occurredAt` |
 | `invoices.InvoicePaid` | An invoice is paid in full | `invoiceId`, `merchantId`, `customerId`, `invoiceNumber`, `amount`,`currency`, `paidAt` |
