@@ -345,6 +345,18 @@ Optional fields are absent when they have no value. In particular, `canceledAt` 
   The frozen breakdown of `amount`: `baseAmount`, `tipAmount`, `processingFeeCoveredAmount`, and `total`. For an offering-based subscription, the whole amount is `baseAmount`.
 </ResponseField>
 
+<ResponseField name="pausedAt" type="string">
+  When the subscription was paused. Present only while `status` is `paused`.
+</ResponseField>
+
+<ResponseField name="pauseReason" type="string">
+  The `reason` you gave when pausing. Present only while `status` is `paused`, and only if you gave one.
+</ResponseField>
+
+<ResponseField name="resumedAt" type="string">
+  When the subscription was last unpaused. Absent if it was never paused.
+</ResponseField>
+
 <ResponseField name="nextDueDate" type="string">
   Due date of the next outstanding charge. Absent when nothing is outstanding, such as for canceled or completed subscriptions.
 </ResponseField>
@@ -422,6 +434,53 @@ The response is the updated subscription, with the new breakdown in `pricing`.
 - The endpoint returns `409` for a canceled, failed, or completed subscription.
 - It requires an `Idempotency-Key` header. Repeating a request with the same key doesn't apply a second change.
 
+## Pausing and unpausing a subscription
+
+Pause a subscription to stop charging a customer without canceling it. You can unpause it later.
+
+### Pause a subscription
+
+```bash
+curl -X PUT https://api.paygood.com/subscriptions/{subscription_id}/pause \
+  -H "Authorization: Bearer YOUR_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "merchantId": "mer_01hxy8m1nqk9g3x3y3p0azq2bg",
+    "reason": "Customer asked to skip the summer"
+  }'
+```
+
+<ParamField body="merchantId" type="string" required>
+  The merchant (`mer_...`) that owns the subscription.
+</ParamField>
+
+<ParamField body="reason" type="string">
+  Optional. Why you're pausing, 1 to 500 characters. It's stored on the subscription and sent in the `subscriptions.SubscriptionPaused` webhook.
+</ParamField>
+
+The response is the updated subscription, with `status` set to `paused`.
+
+- You can only pause an `active` subscription. Pausing an already-paused subscription does nothing. Any other status returns `409`.
+- Nothing is charged while the subscription is paused.
+- Any charge for the current period that isn't collected yet is abandoned.
+- Periods that fall due while paused are skipped. You never bill them later.
+- Pausing emits `subscriptions.SubscriptionPaused`.
+
+### Unpause a subscription
+
+```bash
+curl -X PUT https://api.paygood.com/subscriptions/{subscription_id}/unpause \
+  -H "Authorization: Bearer YOUR_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"merchantId": "mer_01hxy8m1nqk9g3x3y3p0azq2bg"}'
+```
+
+The response is the updated subscription, with `status` set back to `active`.
+
+- Billing resumes with the next scheduled period. Missed periods aren't back-billed.
+- Unpausing an already-active subscription does nothing. Any status other than `paused` or `active` returns `409`.
+- Unpausing emits `subscriptions.SubscriptionResumed`.
+
 ## Canceling a subscription
 
 ```bash
@@ -434,7 +493,7 @@ curl -X PUT https://api.paygood.com/subscriptions/{subscription_id}/cancel \
 Cancellation is immediate and idempotent — calling it again on an already-canceled subscription is a no-op. The response is the updated subscription. Any not-yet-collected charge for the current period is abandoned; there's no partial refund or proration of the current period.
 
 <Warning>
-  There's currently no pause/resume. You can [change a subscription's amount](#changing-a-subscriptions-amount), but not its currency or interval. To move a customer to a different interval or offering, cancel their subscription and create a new one.
+  To stop charges temporarily, [pause the subscription](#pausing-and-unpausing-a-subscription) instead of canceling it. You can [change a subscription's amount](#changing-a-subscriptions-amount), but not its currency or interval. To move a customer to a different interval or offering, cancel their subscription and create a new one.
 </Warning>
 
 ## Status lifecycle
@@ -444,13 +503,14 @@ Cancellation is immediate and idempotent — calling it again on an already-canc
 
   - `pending` — waiting for the first charge to be captured.
   - `active` — billing normally.
+  - `paused` — you paused billing. Nothing is charged until you [unpause it](#unpause-a-subscription).
   - `completed` — reached the offering's `totalPeriods` and finished successfully. Only applies to fixed-duration offerings.
   - `failed` — the first charge was declined, or the retry policy was exhausted on a renewal. Terminal; there's no reactivation flow.
   - `canceled` — you (or the customer) canceled it.
 </ResponseField>
 
 <Note>
-  There's no `trialing`, `past_due`, `paused`, or `incomplete` status. If you're porting logic from another billing platform, map any "grace period" handling to watching for the `subscriptions.SubscriptionFailed` webhook, or for `lastAttempt.status` of `failed` on a subscription that's still `active`.
+  There's no `trialing`, `past_due`, or `incomplete` status. If you're porting logic from another billing platform, map any "grace period" handling to watching for the `subscriptions.SubscriptionFailed` webhook, or for `lastAttempt.status` of `failed` on a subscription that's still `active`.
 </Note>
 
 ## Billing and retries
@@ -474,6 +534,8 @@ Subscription lifecycle events are available as [webhooks](/guides/webhooks#event
 | `subscriptions.SubscriptionCreated` | A subscription is created |
 | `subscriptions.SubscriptionCharged` | A billing period is successfully collected |
 | `subscriptions.SubscriptionFailed` | The retry policy is exhausted and the subscription stops billing |
+| `subscriptions.SubscriptionPaused` | A subscription is paused |
+| `subscriptions.SubscriptionResumed` | A paused subscription is unpaused |
 | `subscriptions.SubscriptionCompleted` | The final charge of a fixed-duration subscription is captured |
 
 <Note>
@@ -484,4 +546,4 @@ See [Webhooks](/guides/webhooks#event-types) for payload fields.
 
 ## Authentication and idempotency
 
-Subscription endpoints use the same `Authorization: Bearer` API key as the rest of the Merchant API. `POST /subscriptions`, `PATCH /subscriptions/{id}`, and `POST /subscriptions/offerings` all require an `Idempotency-Key` header — a retried request with the same key returns the original record rather than creating a duplicate. `PUT /subscriptions/{id}/cancel` doesn't need one, since cancellation is idempotent by nature.
+Subscription endpoints use the same `Authorization: Bearer` API key as the rest of the Merchant API. `POST /subscriptions`, `PATCH /subscriptions/{id}`, and `POST /subscriptions/offerings` all require an `Idempotency-Key` header — a retried request with the same key returns the original record rather than creating a duplicate. The `cancel`, `pause`, and `unpause` endpoints don't need one, since they're idempotent by nature.
