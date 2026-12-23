@@ -434,6 +434,49 @@ The response is the updated subscription, with the new breakdown in `pricing`.
 - The endpoint returns `409` for a canceled, failed, or completed subscription.
 - It requires an `Idempotency-Key` header. Repeating a request with the same key doesn't apply a second change.
 
+## Changing a subscription's payment method
+
+To charge a different card or bank account, [register the new payment instrument](/guides/payment-instruments) first. Then send its ID to `PUT /subscriptions/{subscription_id}/payment-instrument`.
+
+<Warning>
+  Only call this endpoint when the customer has authorized you to charge the new payment method.
+</Warning>
+
+```bash
+curl -X PUT https://api.paygood.com/subscriptions/{subscription_id}/payment-instrument \
+  -H "Authorization: Bearer YOUR_API_KEY" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: a-unique-key-for-this-request" \
+  -d '{
+    "merchantId": "mer_01hxy8m1nqk9g3x3y3p0azq2bg",
+    "paymentInstrumentId": "pi_01hxy8m1nqk9g3x3y3p0azq2gg"
+  }'
+```
+
+<ParamField body="merchantId" type="string" required>
+  The merchant (`mer_...`) that owns the subscription.
+</ParamField>
+
+<ParamField body="paymentInstrumentId" type="string" required>
+  The payment instrument (`pi_...`) to charge from now on.
+</ParamField>
+
+The new instrument must meet all of these requirements:
+
+- It's active.
+- It has charge permission granted to you.
+- It belongs to the same customer as the subscription.
+- It's the same type as the current instrument. You can't switch between a card and a bank account.
+
+The response is the updated subscription.
+
+- You can change the payment method on an `active` or `paused` subscription. A `pending`, canceled, failed, or completed subscription returns `409`.
+- The next charge uses the new instrument, including a retry of an outstanding charge. A charge already in flight finishes on the previous one.
+- The amount, schedule, and status don't change.
+- Sending the current instrument does nothing.
+- It requires an `Idempotency-Key` header. Repeating a request with the same key doesn't apply a second change.
+- A successful change emits `subscriptions.SubscriptionPaymentInstrumentChanged`.
+
 ## Pausing and unpausing a subscription
 
 Pause a subscription to stop charging a customer without canceling it. You can unpause it later.
@@ -534,6 +577,7 @@ Subscription lifecycle events are available as [webhooks](/guides/webhooks#event
 | `subscriptions.SubscriptionCreated` | A subscription is created |
 | `subscriptions.SubscriptionCharged` | A billing period is successfully collected |
 | `subscriptions.SubscriptionFailed` | The retry policy is exhausted and the subscription stops billing |
+| `subscriptions.SubscriptionPaymentInstrumentChanged` | A subscription moves to another payment instrument |
 | `subscriptions.SubscriptionPaused` | A subscription is paused |
 | `subscriptions.SubscriptionResumed` | A paused subscription is unpaused |
 | `subscriptions.SubscriptionCompleted` | The final charge of a fixed-duration subscription is captured |
@@ -546,4 +590,4 @@ See [Webhooks](/guides/webhooks#event-types) for payload fields.
 
 ## Authentication and idempotency
 
-Subscription endpoints use the same `Authorization: Bearer` API key as the rest of the Merchant API. `POST /subscriptions`, `PATCH /subscriptions/{id}`, and `POST /subscriptions/offerings` all require an `Idempotency-Key` header — a retried request with the same key returns the original record rather than creating a duplicate. The `cancel`, `pause`, and `unpause` endpoints don't need one, since they're idempotent by nature.
+Subscription endpoints use the same `Authorization: Bearer` API key as the rest of the Merchant API. `POST /subscriptions`, `PATCH /subscriptions/{id}`, `PUT /subscriptions/{id}/payment-instrument`, and `POST /subscriptions/offerings` all require an `Idempotency-Key` header — a retried request with the same key returns the original record rather than creating a duplicate. The `cancel`, `pause`, and `unpause` endpoints don't need one, since they're idempotent by nature.

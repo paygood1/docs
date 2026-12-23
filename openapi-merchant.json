@@ -3699,6 +3699,64 @@
         ]
       }
     },
+    "/subscriptions/{subscriptionId}/payment-instrument": {
+      "put": {
+        "description": "Moves an `active` or `paused` subscription to another payment instrument. Register the new instrument first, then send its id. It must be active, charge-granted to the merchant, belong to the same customer and be of the same type (card or bank account) as the current one. The next charge, including a retry of an outstanding one, uses it; a charge already in flight finishes on the previous one. Amount, schedule and status do not change. Emits `subscriptions.SubscriptionPaymentInstrumentChanged`. Only call this when the customer has authorized you to charge the new payment method. Sending the current instrument is a no-op, and repeating a request with the same `Idempotency-Key` does not apply a second change. Returns `409` for a `pending`, canceled, failed or completed subscription.",
+        "operationId": "SubscriptionsController_updatePaymentInstrument",
+        "parameters": [
+          {
+            "name": "subscriptionId",
+            "required": true,
+            "in": "path",
+            "description": "Subscription TypeID (`sub_...`) to change.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Client-supplied unique key for safe retries of this mutating request. Scoped per merchant or resource as documented on each endpoint.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "example": "idem-01"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeSubscriptionPaymentInstrumentDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionResponseDto"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Change a subscription payment method",
+        "tags": [
+          "subscriptions"
+        ]
+      }
+    },
     "/tokenization/intents": {
       "post": {
         "description": "Server-side only. Returns a short-lived bearer token (`tokintent_...`) the browser passes to `POST /tokenization/sessions` instead of a checkout session token. Requires a merchant↔customer link.",
@@ -17484,6 +17542,23 @@
         "required": [
           "merchantId"
         ]
+      },
+      "ChangeSubscriptionPaymentInstrumentDto": {
+        "type": "object",
+        "properties": {
+          "merchantId": {
+            "type": "string"
+          },
+          "paymentInstrumentId": {
+            "type": "string",
+            "description": "Payment instrument (`pi_...`) to charge from now on. Must belong to the same customer and be of the same type as the current one."
+          }
+        },
+        "required": [
+          "merchantId",
+          "paymentInstrumentId"
+        ],
+        "additionalProperties": false
       },
       "CreateSubscriptionQuoteDto": {
         "type": "object",
